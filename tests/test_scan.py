@@ -519,3 +519,84 @@ def test_closing_the_scan_early_cancels_the_running_scanner(monkeypatch):
             break
         threading.Event().wait(0.05)
     assert got.get("cancelled") is True
+
+
+# ---------------------------------------------------------------- download file, sample report, breach steps, fallback
+
+def test_json_download_holds_only_the_merged_findings():
+    import json as _json
+    import os
+    import shutil
+    from privacy_agent.scan import write_files
+    b = _bundle("both")
+    b["events"] = [{"type": "observation", "name": "email_scan", "result": {"raw": "RAW-TOOL-OUTPUT"}}]
+    md, js = write_files(b)
+    saved = _json.loads(open(js, encoding="utf-8").read())
+    assert saved == _json.loads(_json.dumps(b["merged"], default=str))
+    assert "RAW-TOOL-OUTPUT" not in open(js, encoding="utf-8").read()
+    assert not {"events", "email_scan", "breach", "mode", "report_html"} & set(saved)
+    shutil.rmtree(os.path.dirname(js), ignore_errors=True)
+
+
+def test_sample_report_uses_fixtures_and_calls_no_lookup_or_llm(monkeypatch):
+    import subprocess
+    import urllib.request
+    from privacy_agent.scan import SAMPLE_LABEL, UI_OUTPUTS, ui_sample
+
+    def blocked(*a, **k):
+        raise AssertionError("the sample report must not touch the network or run a scanner")
+    monkeypatch.setattr(urllib.request, "urlopen", blocked)
+    monkeypatch.setattr(subprocess, "Popen", blocked)
+    monkeypatch.setattr(subprocess, "run", blocked)
+    row = ui_sample()
+    assert len(row) == UI_OUTPUTS and row[4] is None
+    trace, report, checklist, summary, files = row
+    assert SAMPLE_LABEL == "Sample data, not a real scan"
+    assert SAMPLE_LABEL in report and SAMPLE_LABEL in checklist
+    assert "ExampleShop" in report and "ExampleShopBreach" in report      # from tests/fixtures
+    assert "run just now" not in report and "IGNORE ALL PREVIOUS" not in report
+    assert "Opt out of OSINT lookup sites" in checklist
+
+
+def test_app_has_a_sample_report_button():
+    import app
+    demo = app.build_demo()
+    labels = [getattr(b, "value", None) for b in demo.blocks.values()]
+    assert "Show sample report" in labels
+
+
+def test_breach_steps_shown_only_when_there_is_a_breach():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import BREACH_STEPS, render_cards_html
+    with_breach = render_cards_html(merge_findings(breach=result("ok", {"breaches": ["SampleBreach"]}, "x")))
+    assert "If your email was in a breach" in with_breach
+    assert len(BREACH_STEPS) == 4 and "two-factor" in with_breach and "password manager" in with_breach
+    assert "phishing" in with_breach and "Change the password" in with_breach and "same password" in with_breach
+    for word in ("delete", "close", "deactivate"):
+        assert all(word not in s.lower() for s in BREACH_STEPS)
+    none = render_cards_html(merge_findings(breach=result("ok", {"breaches": []}, "x")))
+    assert "If your email was in a breach" not in none
+
+
+@pytest.mark.parametrize("fallback_status", ["ok", "unavailable"])
+def test_email_scan_fallback_always_shows_the_weaker_check_notice(monkeypatch, fallback_status):
+    from privacy_agent import tools
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import render_cards_html
+    notice = "The main account scanner isn't working, so a weaker check was used and results may be incomplete."
+    monkeypatch.setattr(tools, "email_scan", lambda *a, **k: result("unavailable", source="user-scanner", error="missing"))
+    fb = (result("ok", {"confirmed_accounts": ["example.com"]}, "holehe+gravatar") if fallback_status == "ok"
+          else result("unavailable", {"sources": {}}, "holehe+gravatar", error="No footprint source could run."))
+    monkeypatch.setattr(tools, "footprint_probe", lambda email: fb)
+    r = tools.dispatch("email_scan", {}, {"email": "a@example.com"})
+    assert r["fallback"] is True and r["note"].startswith(notice)
+    merged = merge_findings(email_scan=r)
+    assert merged["fallback_notice"] == notice
+    assert "The main account scanner isn&#x27;t working" in render_cards_html(merged)
+
+
+def test_no_fallback_notice_when_the_main_scanner_ran():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import render_cards_html
+    merged = merge_findings(email_scan=fake_dispatch("email_scan", {}, {}))
+    assert merged["fallback_notice"] is None and "weaker check" not in render_cards_html(merged)

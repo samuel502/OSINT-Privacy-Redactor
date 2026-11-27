@@ -60,6 +60,10 @@ DECLARATIONS = [
 ]
 
 
+FALLBACK_NOTICE = ("The main account scanner isn't working, so a weaker check was used and results "
+                   "may be incomplete.")
+
+
 def dispatch(name: str, args: dict, ctx: dict) -> dict:
     """Run one tool. Never raises: failures come back as an error result."""
     args = args or {}
@@ -70,7 +74,9 @@ def dispatch(name: str, args: dict, ctx: dict) -> dict:
             r = email_scan(ctx["email"], **limits)
             if r["status"] == "unavailable":  # user-scanner missing: fall back to holehe + Gravatar
                 fb = footprint_probe(ctx["email"])
-                fb["note"] = "Fallback: user-scanner unavailable, used holehe + Gravatar. " + (fb.get("note") or "")
+                fb["fallback"] = True  # merge_findings shows FALLBACK_NOTICE whenever this is set
+                fb["note"] = (FALLBACK_NOTICE + " Used holehe + Gravatar instead of user-scanner. " +
+                              (fb.get("note") or "")).strip()
                 return fb
             return r
         if name == "username_scan":

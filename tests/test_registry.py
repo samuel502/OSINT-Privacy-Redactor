@@ -34,3 +34,37 @@ def test_urls_are_not_invented():
         url = e.get("opt_out_url")
         if url:
             assert url.startswith("https://"), e["domain"]
+
+
+# opt_out_url hosts that legitimately live on another domain: {entry domain: allowed host}.
+# Keep it short and explain each one; check_links.py (run by hand) shows where links really land.
+OFF_DOMAIN_OPT_OUT = {}
+
+
+def _same_site(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def test_every_opt_out_url_stays_on_the_entry_domain():
+    from urllib.parse import urlsplit
+    for e in ENTRIES:
+        if not e.get("opt_out_url"):
+            continue
+        host, domain = (urlsplit(e["opt_out_url"]).hostname or "").lower(), e["domain"].lower()
+        allowed = OFF_DOMAIN_OPT_OUT.get(domain)
+        assert _same_site(host, domain) or host == allowed, f"{domain}: opt_out_url points at {host}"
+
+
+def test_off_domain_allowed_list_only_names_real_entries():
+    assert set(OFF_DOMAIN_OPT_OUT) <= {e["domain"] for e in ENTRIES}
+    assert len(OFF_DOMAIN_OPT_OUT) <= 5  # short on purpose: an exception needs a reason
+
+
+def test_link_checker_script_exists_and_is_not_collected_by_pytest():
+    import importlib.util
+    path = DATA.parents[3] / "scripts" / "check_links.py"
+    spec = importlib.util.spec_from_file_location("check_links", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # importing it must not touch the network
+    assert mod.same_site("www.idcrawl.com", "idcrawl.com") and not mod.same_site("evil-idcrawl.com", "idcrawl.com")
+    assert not path.name.startswith("test_") and "tests" not in path.parts

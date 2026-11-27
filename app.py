@@ -13,7 +13,7 @@ import gradio as gr  # noqa: E402
 
 from privacy_agent.banner import banner_html  # noqa: E402
 from privacy_agent.llm import LLMError, make_backend  # noqa: E402
-from privacy_agent.scan import ui_agent, ui_scan  # noqa: E402
+from privacy_agent.scan import ui_agent, ui_sample, ui_scan  # noqa: E402
 
 JURISDICTIONS = [("EU / EEA (GDPR)", "gdpr"), ("UK (UK GDPR)", "uk_gdpr"),
                  ("California (CCPA)", "ccpa"), ("Other", "other")]
@@ -80,7 +80,11 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
         pivot = gr.Checkbox(label="Also search the usernames the sites report for my email "
                                   "(finds profile links; slower)", value=True)
         gr.Markdown("_Use this on addresses and usernames you own or have permission to check._")
-        run_plain = gr.Button("Scan (no LLM key needed)", variant="primary")
+        with gr.Row():
+            run_plain = gr.Button("Scan (no LLM key needed)", variant="primary")
+            show_sample = gr.Button("Show sample report")
+        gr.Markdown("_Show sample report: Sample data, not a real scan. It uses synthetic data only "
+                    "and contacts no lookup service and no LLM._")
         with gr.Accordion("Agentic audit (needs your free Groq key in Colab Secrets)", open=False):
             gr.Markdown(key_line(groq_key))
             run_agent_btn = gr.Button("Run agentic audit", interactive=bool(groq_key))
@@ -98,6 +102,7 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
         outs = [trace, report, checklist, drafts, files]
         mode.change(show_fields, mode, [email, username])
         run_plain.click(ui_scan, [mode, email, username, pivot], outs)
+        show_sample.click(ui_sample, None, outs)
         run_agent_btn.click(audit_agent, [email, full_name, jurisdiction], outs)
     return demo
 

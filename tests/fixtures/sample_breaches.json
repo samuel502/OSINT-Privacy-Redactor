@@ -1,0 +1,4 @@
+{
+  "_note": "SYNTHETIC sample data for the 'Show sample report' button and tests. Not a real breach result.",
+  "breaches": ["ExampleShopBreach", "SampleForumLeak"]
+}

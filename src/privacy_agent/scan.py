@@ -31,6 +31,8 @@ from .tools.userscan import TIMEOUT_S, new_progress, validate_username
 
 MODES = ("email", "username", "both")
 PLAYBOOKS = Path(__file__).resolve().parent / "data" / "playbooks.json"
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"  # SYNTHETIC sample data only
+SAMPLE_LABEL = "Sample data, not a real scan"
 
 
 def validate_scan_inputs(mode: str, email: str, username: str) -> tuple[str | None, str | None]:
@@ -377,7 +379,21 @@ def _profile_links(accounts: list) -> list:
     return out
 
 
-def render_cards_html(merged: dict) -> str:
+BREACH_STEPS = (
+    "Change the password on that service, and on any other site where you used the same password.",
+    "Turn on two-factor authentication where the service offers it.",
+    "Use a password manager so every site gets its own password.",
+    "Watch for phishing emails that mention the breach or ask you to log in or pay.",
+)
+
+
+def _breach_steps_html() -> str:
+    """Static advice, shown only when at least one breach was found. Never says to delete or close accounts."""
+    return ('<h3>If your email was in a breach</h3><ol>' +
+            "".join(f"<li>{_e(s, 200)}</li>" for s in BREACH_STEPS) + "</ol>")
+
+
+def render_cards_html(merged: dict, sample: bool = False) -> str:
     s = merged["summary"]
     accounts = merged["accounts"]
     names, users, pics = [], [], []
@@ -390,9 +406,15 @@ def render_cards_html(merged: dict) -> str:
         if av and av not in pics:
             pics.append(av)
     out = [CSS, '<div class="xp">']
-    out.append(f'<h3>What was found</h3><p class="sub">Live lookups (user-scanner, XposedOrNot), run just now. '
+    if sample:
+        out.append(f'<div class="warn"><b>{_e(SAMPLE_LABEL)}</b>. These results are synthetic sample data. '
+                   'No lookup service and no LLM was contacted.</div>')
+    source = "Synthetic sample data." if sample else "Live lookups (user-scanner, XposedOrNot), run just now."
+    out.append(f'<h3>What was found</h3><p class="sub">{source} '
                f'<b>{s["confirmed"]}</b> confirmed accounts, <b>{s["possible"]}</b> possible matches, '
                f'<b>{s["breaches"]}</b> breaches.</p>')
+    if merged.get("fallback_notice"):
+        out.append(f'<div class="warn">{_e(merged["fallback_notice"], 200)}</div>')
     if s["checks_failed"]:
         out.append('<div class="warn"><b>Some checks did not run:</b> ' + _e(", ".join(s["checks_failed"]), 200) +
                    '. This is not the same as "nothing found". Details at the bottom.</div>')
@@ -425,6 +447,8 @@ def render_cards_html(merged: dict) -> str:
     if not accounts and not s["checks_failed"]:
         out.append('<p class="sub">No accounts found among the sites that answered. '
                    'That is not proof none exist.</p>')
+    if merged["breaches"]:
+        out.append(_breach_steps_html())
     if merged["could_not_check"]:
         out.append('<h3>Could not check</h3><ul>' + "".join(f"<li>{_e(n, 300)}</li>" for n in merged["could_not_check"]) + "</ul>")
         nc = merged.get("not_checked") or {}
@@ -545,7 +569,8 @@ def write_files(bundle: dict) -> list:
     with open(md, "w", encoding="utf-8") as f:
         f.write(bundle["report_md"])
     with open(js, "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in bundle.items() if k not in ("report_md", "report_html")}, f, indent=2, default=str)
+        # Only the merged findings the report shows; no raw tool results or agent events.
+        json.dump(bundle.get("merged") or {}, f, indent=2, default=str)
     return [md, js]
 
 
@@ -570,6 +595,31 @@ def ui_scan(mode, email, username, pivot=False, dispatch_fn=dispatch, entries=No
                 yield ("\n".join(trace), b["report_html"], render_optout_html(entries), AGENT_HINT, write_files(b))
     except ValueError as e:
         yield (f"### Cannot start the scan\n\n**{e}**", html_notice("Cannot start the scan", str(e)), "", "", None)
+
+
+def sample_merged(fixtures: Path = FIXTURES, routes=None) -> dict:
+    """Merged findings built from the synthetic fixtures. No lookup service and no LLM is called."""
+    from .tools.userscan import parse_rows
+    rows = json.loads((fixtures / "userscanner_email.json").read_text(encoding="utf-8"))
+    breaches = json.loads((fixtures / "sample_breaches.json").read_text(encoding="utf-8"))
+    email_res = result("ok", parse_rows(rows, "email"), "user-scanner (sample)")
+    breach_res = result("ok", {"breach_count": len(breaches["breaches"]), "breaches": breaches["breaches"]},
+                        "xposedornot.com (sample)")
+    return merge_findings(email_scan=email_res, breach=breach_res,
+                          routes=load_routes() if routes is None else routes)
+
+
+def ui_sample(entries=None, fixtures: Path = FIXTURES, routes=None):
+    """'Show sample report' button. Returns the same 5-tuple as ui_scan; the trace, agent summary
+    and download stay empty because nothing was scanned."""
+    entries = load_entries() if entries is None else entries
+    try:
+        merged = sample_merged(fixtures, routes)
+    except (OSError, ValueError, KeyError) as e:
+        return ("", html_notice("Sample data could not be loaded", str(e)), "", "", None)
+    label = html_notice(SAMPLE_LABEL, "The checklist below is the real opt-out registry; "
+                                      "no scan ran, so nothing here is about you.")
+    return ("", render_cards_html(merged, sample=True), label + render_optout_html(entries), "", None)
 
 
 _URL_RE = __import__("re").compile(r"https?://[^\s)>\]\"'`]+|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")

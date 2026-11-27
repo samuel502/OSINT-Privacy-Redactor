@@ -92,7 +92,8 @@ def test_dispatch_falls_back_when_user_scanner_missing(monkeypatch):
     monkeypatch.setattr("privacy_agent.tools.footprint_probe",
                         lambda e: {"status": "ok", "data": {}, "source": "holehe", "note": "x"})
     r = dispatch("email_scan", {}, {"email": "me@example.com"})
-    assert r["source"] == "holehe" and "Fallback" in r["note"]
+    assert r["source"] == "holehe" and r["fallback"] is True
+    assert "The main account scanner isn't working" in r["note"] and r["note"].endswith("x")
 
 
 def test_dispatch_username_scan_validates(monkeypatch):

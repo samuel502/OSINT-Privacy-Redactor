@@ -107,6 +107,10 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
     failed: list = []
     ok: list = []
     notes: list = []
+    fallback_notice = None
+    if email_scan is not None and email_scan.get("fallback"):  # shown even if the fallback failed too
+        from .tools import FALLBACK_NOTICE
+        fallback_notice = FALLBACK_NOTICE
 
     if email_scan is not None and not _failed(email_scan, CHECK_NAMES["email_scan"], failed, notes):
         ok.append(CHECK_NAMES["email_scan"])
@@ -176,6 +180,7 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
         "breaches": breach_names,
         "could_not_check": notes,
         "not_checked": not_checked,
+        "fallback_notice": fallback_notice,
         "summary": {
             "confirmed": sum(a["label"] == "confirmed" for a in out),
             "possible": sum(a["label"] == "possible_match" for a in out),
