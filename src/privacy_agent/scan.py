@@ -165,7 +165,7 @@ def run_scan(mode: str, email: str, username: str, dispatch_fn=dispatch, routes=
     each user-scanner run then gets at most min(TIMEOUT_S, time left).
     """
     clean_email, clean_user = validate_scan_inputs(mode, email, username)
-    ctx = {"email": clean_email or "", "jurisdiction": "other"}
+    ctx = {"email": clean_email or ""}
     email_res = breach_res = profiles_res = None
     user_res = []
     start = clock()
@@ -229,12 +229,34 @@ def _cell(s, n: int = 90) -> str:
     return md_escape(str(s or "").replace("|", "/").replace("\n", " ")[:n])
 
 
+USER_NOT_RUN = "username search not run"
+BREACH_NOT_RUN = "breach check not run"
+
+
+def possible_count(s: dict) -> int | None:
+    """Possible matches, or None when no username search ran and none came from elsewhere (not a 0)."""
+    return s["possible"] if s["possible"] or "username search" in s["checks_ok"] else None
+
+
+def breach_total(s: dict) -> int | None:
+    """The real breach total (breach_count), or None when the breach check did not run (not a 0)."""
+    return s["breaches"] if "breaches" in s["checks_ok"] else None
+
+
+def breach_cut(merged: dict) -> str:
+    """'showing the first 100 of N' when the tool listed fewer names than the real total, else ''."""
+    n, listed = merged["summary"]["breaches"], len(merged["breaches"])
+    return f"showing the first {listed} of {n}" if 0 < listed < n else ""
+
+
 def render_exposure(merged: dict, mode: str = "both") -> str:
     s = merged["summary"]
+    poss, nb = possible_count(s), breach_total(s)
     out = ["## What was found", "",
            f"Source: **live lookups** (user-scanner, XposedOrNot), run just now. "
-           f"Confirmed accounts: **{s['confirmed']}**. Possible matches: **{s['possible']}**. "
-           f"Breaches: **{s['breaches']}**."]
+           f"Confirmed accounts: **{s['confirmed']}**. "
+           f"Possible matches: **{USER_NOT_RUN if poss is None else poss}**. "
+           f"Breaches: **{BREACH_NOT_RUN if nb is None else nb}**."]
     if s["checks_failed"]:
         out += ["", "**Some checks did not run:** " + ", ".join(s["checks_failed"]) +
                 ". See the list at the bottom. This is not the same as 'nothing found'."]
@@ -257,7 +279,9 @@ def render_exposure(merged: dict, mode: str = "both") -> str:
         for a in possible:
             out.append(f"| {_cell(a['site'])} | {_cell(a['url'])} |")
     if merged["breaches"]:
-        out += ["", "### Data breaches", ", ".join(md_escape(b) for b in merged["breaches"])]
+        cut = breach_cut(merged)
+        out += ["", "### Data breaches", ", ".join(md_escape(b) for b in merged["breaches"]) +
+                (f" ({cut})" if cut else "")]
     elif "breaches" in s["checks_ok"]:
         out += ["", "### Data breaches", "None found in this dataset. That is not proof the email was never exposed."]
     if merged["could_not_check"]:
@@ -393,26 +417,46 @@ def _breach_steps_html() -> str:
             "".join(f"<li>{_e(s, 200)}</li>" for s in BREACH_STEPS) + "</ol>")
 
 
+ONLY_POSSIBLE = "only possible matches, which may be other people; see the cards below"
+
+
+def _summary_values(accounts: list) -> dict:
+    """Names, usernames and profile pictures, from confirmed accounts and from possible matches, kept apart."""
+    out = {lab: {"name": [], "username": [], "pic": []} for lab in ("confirmed", "possible_match")}
+    for a in accounts:
+        b = out.get(a["label"])
+        if b is None:
+            continue
+        for k in ("name", "username"):
+            v = a["details"].get(k)
+            if v and v not in b[k]:
+                b[k].append(v)
+        av = _https(a.get("avatar", ""))
+        if av and av not in b["pic"]:
+            b["pic"].append(av)
+    return out
+
+
 def render_cards_html(merged: dict, sample: bool = False) -> str:
     s = merged["summary"]
     accounts = merged["accounts"]
-    names, users, pics = [], [], []
-    for a in accounts:
-        for k, bucket in (("name", names), ("username", users)):
-            v = a["details"].get(k)
-            if v and v not in bucket:
-                bucket.append(v)
-        av = _https(a.get("avatar", ""))
-        if av and av not in pics:
-            pics.append(av)
+    vals = _summary_values(accounts)
+    names, users, pics = (vals["confirmed"][k] for k in ("name", "username", "pic"))
+
+    def empty(kind: str) -> str:
+        """Shown when no confirmed account reported this kind of value."""
+        return _e(ONLY_POSSIBLE, 100) if vals["possible_match"][kind] else "none reported"
+
+    poss, nb = possible_count(s), breach_total(s)
     out = [CSS, '<div class="xp">']
     if sample:
         out.append(f'<div class="warn"><b>{_e(SAMPLE_LABEL)}</b>. These results are synthetic sample data. '
                    'No lookup service and no LLM was contacted.</div>')
     source = "Synthetic sample data." if sample else "Live lookups (user-scanner, XposedOrNot), run just now."
     out.append(f'<h3>What was found</h3><p class="sub">{source} '
-               f'<b>{s["confirmed"]}</b> confirmed accounts, <b>{s["possible"]}</b> possible matches, '
-               f'<b>{s["breaches"]}</b> breaches.</p>')
+               f'<b>{s["confirmed"]}</b> confirmed accounts, ' +
+               (f"possible matches: <b>{USER_NOT_RUN}</b>, " if poss is None else f"<b>{poss}</b> possible matches, ") +
+               (f"breaches: <b>{BREACH_NOT_RUN}</b>.</p>" if nb is None else f"<b>{nb}</b> breaches.</p>"))
     if merged.get("fallback_notice"):
         out.append(f'<div class="warn">{_e(merged["fallback_notice"], 200)}</div>')
     if s["checks_failed"]:
@@ -422,18 +466,24 @@ def render_cards_html(merged: dict, sample: bool = False) -> str:
     plinks = _profile_links(accounts)
     out.append('<div class="sum">'
                f'<div class="box"><b>Accounts</b><span style="font-size:26px;font-weight:700">{len(accounts)}</span>'
-               f'<div class="tag">{s["confirmed"]} confirmed, {s["possible"]} possible</div></div>'
+               f'<div class="tag">{s["confirmed"]} confirmed, '
+               f'{USER_NOT_RUN if poss is None else str(poss) + " possible"}</div></div>'
                f'<div class="box"><b>Earliest join date reported</b>{_e(first.isoformat() if first else "not reported by any site", 40)}</div>'
                f'<div class="box"><b>Newest date any site reported</b>{_e(last.isoformat() if last else "not reported by any site", 40)}<div class="tag">Sites report different things (profile update, last active). Real activity may be newer.</div></div>'
                '</div>')
+    cut = breach_cut(merged)
+    breach_box = (f'<span class="tag">{BREACH_NOT_RUN}</span>' if nb is None else
+                  _chips(merged["breaches"]) + (f'<div class="tag">{_e(cut, 60)}</div>' if cut else ""))
     out.append('<div class="sum">'
-               f'<div class="box"><b>Names shown by sites</b>{_chips(names)}</div>'
-               f'<div class="box"><b>Usernames</b>{_chips(users)}</div>'
+               '<div class="box"><b>Names shown by sites</b>' +
+               (_chips(names) if names else f'<span class="tag">{empty("name")}</span>') + '</div>'
+               '<div class="box"><b>Usernames</b>' +
+               (_chips(users) if users else f'<span class="tag">{empty("username")}</span>') + '</div>'
                '<div class="box"><b>Profile pictures</b><div class="pics">' +
                "".join(f'<img src="{_e(u, 300)}" alt="" loading="lazy" referrerpolicy="no-referrer">' for u in pics) +
-               ("" if pics else '<span class="tag">none reported</span>') +
+               ("" if pics else f'<span class="tag">{empty("pic")}</span>') +
                '</div><div class="tag">Loaded straight from each site by your browser.</div></div>'
-               f'<div class="box"><b>Data breaches</b>{_chips(merged["breaches"])}</div>'
+               f'<div class="box"><b>Data breaches</b>{breach_box}</div>'
                '<div class="box"><b>Profile links</b>' +
                ("".join(f'<div>{_link(u, n + " \u2197")}</div>' for n, u in plinks) or '<span class="tag">none found</span>') +
                '</div></div>')
@@ -502,10 +552,10 @@ OPTOUT_CSS = CSS.replace("</style>", """
 
 
 def written_request(site: str) -> str:
-    """Generic erasure email to paste. Placeholders only; nothing is sent and no address is filled in."""
-    from .tools.erasure import _LAW
-    subject, law = _LAW["gdpr"]
-    return (f"Subject: {subject}\n\nTo the privacy team at {site},\n\n{law}\n\n"
+    """Generic erasure email to paste. Placeholders only; nothing is sent and no address is filled in.
+    Cites GDPR, UK GDPR and CCPA in one paragraph, so no jurisdiction has to be chosen."""
+    from .tools.erasure import LEGAL, SUBJECT
+    return (f"Subject: {SUBJECT}\n\nTo the privacy team at {site},\n\n{LEGAL}\n\n"
             "The email address concerned is: [YOUR EMAIL ADDRESS]\n"
             "Please confirm in writing once the data has been erased. If you need to verify my identity, "
             "tell me the minimum you need.\n\nThank you,\n[YOUR NAME]")
@@ -633,8 +683,8 @@ def _norm(u: str) -> str:
 
 
 def approved_links(entries: list) -> set:
-    """Normalised opt_out_url and source_url values from the playbook registry."""
-    return {_norm(e[k]) for e in entries for k in ("opt_out_url", "source_url")
+    """Normalised opt_out_url, source_url and opt_out_email values from the playbook registry."""
+    return {_norm(e[k]) for e in entries for k in ("opt_out_url", "source_url", "opt_out_email")
             if isinstance(e.get(k), str) and e[k].strip()}
 
 
@@ -711,7 +761,7 @@ def breach_status_line(events: list) -> str:
     if not n:
         return "Breach check: none found in this dataset, which is not proof the email was never exposed."
     listed = ", ".join(md_escape(x) for x in names)
-    more = f" (only the first {len(names)} are listed)" if len(names) < n else ""
+    more = f" (showing the first {len(names)} of {n})" if len(names) < n else ""
     return f"Breach check: {n} breach{'es' if n != 1 else ''} found: {listed}{more}."
 
 
@@ -732,16 +782,15 @@ def agent_extras(events: list, entries: list) -> str:
     drafts = [e["result"]["data"] for e in events
               if e.get("type") == "observation" and e.get("name") == "draft_erasure_request"
               and e["result"].get("status") == "ok"]
-    breached = [b.get("name") if isinstance(b, dict) else str(b)
-                for e in events if e.get("type") == "observation" and e.get("name") == "breach_lookup"
-                and e["result"].get("status") == "ok"
-                for b in (e["result"].get("data") or {}).get("breaches", [])]
-    platforms = " ".join(d["platform"].lower() for d in drafts)
-    missing = [b for b in breached if b and "".join(c for c in b.lower() if c.isalnum()) not in
-               "".join(c for c in platforms if c.isalnum())]
-    if missing:
-        out.append("\n\n**No draft was made for:** " + ", ".join(md_escape(m) for m in missing) +
-                   ". Run the agentic audit again if you want one.")
+    br = breach_observation(events)
+    if br and br.get("status") == "ok":
+        data = br.get("data") or {}
+        listed = len(data.get("breaches") or [])
+        total = data.get("breach_count")
+        total = total if isinstance(total, int) and total >= listed else listed
+        made = len({d["platform"].lower() for d in drafts})
+        if total:
+            out.append(f"\n\nDrafts were made for {min(made, total)} of {total} breached services.")
     if drafts:
         out.append("\n\n**Drafts the agent produced** (nothing was sent; you send them yourself):")
         for d in drafts:
@@ -749,7 +798,12 @@ def agent_extras(events: list, entries: list) -> str:
     return "".join(out)
 
 
-def ui_agent(email, jurisdiction, backend, full_name=None, max_steps=14, dispatch_fn=dispatch,
+AGENT_STARTING = ("Agent starting...", "Sending the first request to the model. "
+                                       "Keep this page and the notebook open.")
+AGENT_RUNNING = ("Agent running... please wait", "The model is choosing tools. Keep this page and the notebook open.")
+
+
+def ui_agent(email, backend, full_name=None, max_steps=14, dispatch_fn=dispatch,
              entries=None, routes=None):
     """Agentic run for the page. Yields 5-tuples: (trace, report_html, checklist, agent_summary_md, files).
 
@@ -761,14 +815,15 @@ def ui_agent(email, jurisdiction, backend, full_name=None, max_steps=14, dispatc
     routes = load_routes() if routes is None else routes
     trace, events, final = [], [], None
     try:
-        for ev in run_agent(validate_email(email), jurisdiction, backend, max_steps=max_steps,
+        email = validate_email(email)
+        yield ("", html_notice(*AGENT_STARTING), "", "", None)  # before the first model call
+        for ev in run_agent(email, backend, max_steps=max_steps,
                             dispatch_fn=dispatch_fn, full_name=(full_name or None)):
             events.append(ev)
             trace.append(format_event(ev))
             if ev["type"] == "final":
                 final = ev
-            yield ("\n\n".join(trace), html_notice("Agent running... please wait",
-                   "The model is choosing tools. Keep this page and the terminal open."), "", "", None)
+            yield ("\n\n".join(trace), html_notice(*AGENT_RUNNING), "", "", None)
     except ValueError as e:
         yield (f"**Error:** {e}", html_notice("Cannot start", str(e)), "", "", None)
         return

@@ -22,7 +22,7 @@ def _breach_then_draft_dispatch(name, args, ctx):
     if name == "breach_lookup":
         return result("ok", {"breach_count": 1, "breaches": ["Canva"]}, "fake")
     if name == "draft_erasure_request":
-        return draft_erasure_request(ctx["email"], args["platform_domain"], ctx["jurisdiction"], ctx["full_name"])
+        return draft_erasure_request(ctx["email"], args["platform_domain"], ctx["full_name"])
     if name == "email_scan":  # an error message that echoes the address, plain and URL-encoded
         return result("error", source="fake",
                       error=f"failed for {ctx['email'].upper()} at /check/{ctx['email'].replace('@', '%40')}")
@@ -35,7 +35,7 @@ def test_draft_body_and_errors_reach_the_model_redacted():
         ModelTurn(calls=[ToolCall("draft_erasure_request", {"platform_domain": "canva.com"})]),
         ModelTurn(text="done"),
     ])
-    events = list(run_agent(EMAIL, "gdpr", backend, dispatch_fn=_breach_then_draft_dispatch, full_name=NAME))
+    events = list(run_agent(EMAIL, backend, dispatch_fn=_breach_then_draft_dispatch, full_name=NAME))
     seen = _seen(backend)
     assert EMAIL.lower() not in seen and "test.user%40example.com" not in seen
     assert NAME.lower() not in seen
@@ -53,7 +53,7 @@ def test_forced_answer_still_has_the_invented_link_removed():
         ModelTurn(calls=[ToolCall("breach_lookup")]),
         ModelTurn(text="Go to https://evil.example/optout now."),  # last step: forced answer
     ])
-    out = list(ui_agent(EMAIL, "gdpr", backend, max_steps=2,
+    out = list(ui_agent(EMAIL, backend, max_steps=2,
                         dispatch_fn=lambda n, a, c: result("ok", {"breaches": []}, "fake"),
                         entries=[], routes={}))
     summary = out[-1][3]
@@ -135,7 +135,7 @@ def test_tool_results_are_marked_and_cannot_be_closed_from_inside():
         ModelTurn(calls=[ToolCall("username_scan", {"username": "testhandle"})]),
         ModelTurn(text="done"),
     ])
-    list(run_agent(EMAIL, "gdpr", backend, dispatch_fn=_hits_dispatch))
+    list(run_agent(EMAIL, backend, dispatch_fn=_hits_dispatch))
     msgs = [obs for batch in backend.seen for _, obs in batch]
     for m in msgs:
         lines = m.splitlines()
@@ -200,17 +200,8 @@ def test_agent_summary_escapes_breach_names_and_fences_drafts():
 
 
 # ---------------------------------------------------------------- step 7: failures are never "nothing found"
-
-def _footprint_with_errors():
-    return result("ok", {"confirmed_accounts": [], "rate_limited_or_unchecked": ["a.example"],
-                         "errored": ["b.example", "c.example"],
-                         "holehe_counts": {"registered": 0, "not_registered": 7, "rate_limited": 1}}, "fake")
-
-
-def test_reports_count_errored_sites_as_not_checked():
-    from privacy_agent.report import build_report
-    md = build_report(_footprint_with_errors(), result("ok", {"breaches": []}), {}, [])
-    assert "7 of 10 sites checked" in md and "2 errored" in md
+# Covered by test_scan.py::test_gradio_report_lists_errored_and_skipped_sites_as_not_checked
+# and test_scan.py::test_checks_that_did_not_run_say_so_instead_of_zero.
 
 
 # ---------------------------------------------------------------- step 8: Colab only, never a public link

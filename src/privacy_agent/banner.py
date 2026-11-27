@@ -24,7 +24,7 @@ _ART = r"""
 ╚═╝  ╚═╝╚══════╝╚═════╝ ╚═╝  ╚═╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝
 """
 
-_TAGLINE = "privacy footprint discovery · gdpr / ccpa opt-out automation · local-first"
+_TAGLINE = "privacy footprint discovery · gdpr / ccpa opt-out automation · runs in your colab session"
 
 
 def banner_html() -> str:

@@ -145,9 +145,20 @@ def test_playbook_text_query_and_unknown():
     assert r["status"] == "ok" and r["data"]["matches"] == [] and "draft_erasure_request" in r["note"]
 
 
-def test_playbook_flags_unverified():
+def test_playbook_note_does_not_tell_the_model_about_verified_entries():
     r = search_playbooks("haveibeenpwned.com")
-    assert r["data"]["matches"][0]["verified"] is False and "NOT been manually checked" in r["note"]
+    assert r["data"]["matches"][0]["verified"] is False  # still tracked in playbooks.json
+    assert r["note"] is None
+    batch = search_playbooks(queries=["haveibeenpwned.com", "emailosint.org"])
+    for note in (r["note"], batch["note"]):
+        assert "verified" not in str(note).lower() and "manually checked" not in str(note).lower()
+        assert "researched, not tested" not in str(note)
+
+
+def test_search_playbooks_declaration_does_not_mention_verified_labels():
+    from privacy_agent.tools import DECLARATIONS
+    for d in DECLARATIONS:
+        assert "verified" not in d["description"].lower(), d["name"]
 
 
 def test_emailosint_playbook_is_verified_lookup_service():
@@ -158,12 +169,22 @@ def test_emailosint_playbook_is_verified_lookup_service():
 
 # ---- erasure + dispatch ----
 
-def test_erasure_templates_cite_right_law():
-    g = draft_erasure_request("a@b.com", "https://www.reddit.com/", "gdpr")["data"]
-    assert "Article 17" in g["body"] and "reddit.com" in g["body"] and "a@b.com" in g["body"]
-    assert "1798.105" in draft_erasure_request("a@b.com", "reddit.com", "ccpa")["data"]["body"]
-    assert draft_erasure_request("a@b.com", "reddit.com", "mars")["data"]["jurisdiction"] == "other"
+def test_erasure_draft_cites_all_three_laws_in_one_paragraph_without_a_jurisdiction():
+    import inspect
+    g = draft_erasure_request("a@b.com", "https://www.reddit.com/")["data"]
+    assert "reddit.com" in g["body"] and "a@b.com" in g["body"] and "jurisdiction" not in g
+    para = next(p for p in g["body"].split("\n\n") if "Article 17" in p)
+    assert "General Data Protection Regulation" in para and "UK GDPR" in para and "1798.105" in para
+    assert "whichever applies to me" in para
+    assert "jurisdiction" not in inspect.signature(draft_erasure_request).parameters
+    named = draft_erasure_request("a@b.com", "reddit.com", "Sample Person")["data"]["body"]
+    assert "Name: Sample Person" in named
     assert draft_erasure_request("a@b.com", "notadomain")["status"] == "error"
+
+
+def test_dispatch_draft_needs_no_jurisdiction():
+    r = dispatch("draft_erasure_request", {"platform_domain": "canva.com"}, {"email": "a@b.com"})
+    assert r["status"] == "ok" and "1798.105" in r["data"]["body"] and "UK GDPR" in r["data"]["body"]
 
 
 def test_dispatch_unknown_tool_and_never_raises():

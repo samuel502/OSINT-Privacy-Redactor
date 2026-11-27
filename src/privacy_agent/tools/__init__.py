@@ -1,6 +1,6 @@
 """Tool registry: LLM-facing declarations + a dispatcher.
 
-Security design: the user's email and jurisdiction are injected from the agent context.
+Security design: the user's email (and optional name) are injected from the agent context.
 The model cannot choose or change the email, so it cannot be steered into probing
 a different address. Tool outputs (not the email) are what reach the LLM.
 """
@@ -37,7 +37,7 @@ DECLARATIONS = [
      "description": "Look up the opt-out / deletion playbook for services. STRONGLY prefer ONE "
                     "batched call with `queries` = the list of every confirmed account domain, "
                     "instead of one call per domain. Use `query` only for a single domain or a "
-                    "free-text search. Entries may be marked unverified.",
+                    "free-text search.",
      "parameters": {"type": "object",
                     "properties": {
                         "query": {"type": "string",
@@ -52,7 +52,7 @@ DECLARATIONS = [
                     "required": []}},
     {"name": "draft_erasure_request",
      "description": "Draft (never send) a GDPR/CCPA erasure request email for one service. "
-                    "Use when a service has no verified playbook or when email erasure is the right route.",
+                    "Use when a service has no playbook or when email erasure is the right route.",
      "parameters": {"type": "object",
                     "properties": {"platform_domain": {"type": "string",
                                                        "description": "Domain of the service, e.g. 'reddit.com'"}},
@@ -81,7 +81,7 @@ def dispatch(name: str, args: dict, ctx: dict) -> dict:
             return r
         if name == "username_scan":
             return username_scan(str(args.get("username", "")), **limits)
-        if name == "footprint_probe":  # kept for the no-LLM pipeline; not declared to the model
+        if name == "footprint_probe":  # email_scan's fallback (see above); not declared to the model
             return footprint_probe(ctx["email"])
         if name == "public_profiles":  # used by the no-LLM scan; not declared to the model
             return public_profiles(ctx["email"])
@@ -91,7 +91,7 @@ def dispatch(name: str, args: dict, ctx: dict) -> dict:
             return search_playbooks(args.get("query"), args.get("category"), args.get("queries"))
         if name == "draft_erasure_request":
             return draft_erasure_request(ctx["email"], str(args.get("platform_domain", "")),
-                                         ctx.get("jurisdiction", "other"), ctx.get("full_name"))
+                                         ctx.get("full_name"))
     except Exception as e:  # noqa: BLE001
         return result("error", source=name, error=f"{type(e).__name__}: {e}")
     return result("error", source=name, error=f"Unknown tool: {name}")

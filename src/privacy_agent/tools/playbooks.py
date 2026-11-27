@@ -7,8 +7,8 @@ embeddings later if wanted (see CLAUDE.md).
 Supports a single `query` and a batched `queries` list, so the agent does not spend one
 round trip per confirmed account. The index is built once per process.
 
-Every entry carries `verified` / `last_verified`; unverified entries are labelled in `note`
-so a seed row is never presented as fact.
+Entries carry `verified` / `last_verified` for internal tracking only; the model is not
+told to label routes by them (the app tells users to confirm the steps on each site).
 """
 from __future__ import annotations
 
@@ -104,12 +104,8 @@ def _match(e, score):
 
 
 def _notes(matches):
-    note = None if matches else ("No playbook on file for this query; use "
+    return None if matches else ("No playbook on file for this query; use "
                                  "draft_erasure_request as the fallback.")
-    if any(not m.get("verified") for m in matches):
-        note = (note or "") + (" Entries with verified=false have NOT been manually checked; "
-                               "tell the user to confirm the steps.")
-    return note.strip() if note else None
 
 
 def lookup_many(queries, category=None) -> dict:

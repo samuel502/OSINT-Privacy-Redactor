@@ -1,5 +1,7 @@
 # Security report
 
+> **Dated review record (2026-11-05):** `report.py`, `pipeline.py` and `cli.py`, cited below, have since been removed; the rest is kept as written at review time.
+
 Required by `docs/security-framework.md` section 5. It records what was tested, with which tools, what was found, what was fixed and what risk remains.
 
 **Review date:** 2026-11-05

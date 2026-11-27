@@ -2,7 +2,7 @@
 
 Inputs are the uniform tool results (`schema.result`). Output is one dict:
   accounts        de-duplicated, each labelled `confirmed` or `possible_match`, with sources
-  breaches        breach names
+  breaches        breach names (at most 100 listed; summary.breaches is the real total)
   could_not_check plain-language list of anything that did not run or was only partly checked
   summary         counts, plus which checks worked and which failed
 
@@ -125,6 +125,15 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
         not_checked["email_skipped"] = list(data.get("skipped_sites", []))
         if data.get("errors"):
             notes.append(f"{data['errors']} sites errored or were blocked during the email scan and were not checked.")
+        # holehe fallback shape: lists of domains instead of counts. Both are NOT checked (rule 2).
+        fb_err = [d for d in data.get("errored", []) if d]
+        fb_lim = [d for d in data.get("rate_limited_or_unchecked", []) if d]
+        not_checked["email_errors"] += [d for d in fb_err + fb_lim if d not in not_checked["email_errors"]]
+        if fb_err:
+            notes.append(f"{len(fb_err)} sites errored during the fallback email check and were not checked.")
+        if fb_lim:
+            notes.append(f"{len(fb_lim)} sites rate-limited or did not answer the fallback email check "
+                         "and were not checked.")
         if data.get("skipped"):
             notes.append(f"{data['skipped']} sites were skipped in the email scan because checking them can "
                          "trigger a password-reset email to the owner.")
@@ -161,12 +170,18 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
                 accounts[key]["listed_by"] = p.get("via", "")
 
     breach_names: list = []
+    breach_total = 0
     if breach is not None and not _failed(breach, CHECK_NAMES["breach"], failed, notes):
         ok.append(CHECK_NAMES["breach"])
-        for b in (breach.get("data") or {}).get("breaches", []):
+        bdata = breach.get("data") or {}
+        for b in bdata.get("breaches", []):
             name = b.get("name") if isinstance(b, dict) else str(b)
             if name and name not in breach_names:
                 breach_names.append(name)
+        # The tool lists at most 100 names; breach_count is the real total.
+        n = bdata.get("breach_count")
+        valid = isinstance(n, int) and not isinstance(n, bool) and n >= len(breach_names)
+        breach_total = n if valid else len(breach_names)
 
     out = []
     for a in accounts.values():
@@ -184,7 +199,7 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
         "summary": {
             "confirmed": sum(a["label"] == "confirmed" for a in out),
             "possible": sum(a["label"] == "possible_match" for a in out),
-            "breaches": len(breach_names),
+            "breaches": breach_total,  # real total (breach_count), not just the names listed
             "checks_ok": ok,
             "checks_failed": failed,
             "with_removal_route": sum(a["removal"]["status"] != "no_route_known" for a in out),

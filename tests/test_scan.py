@@ -244,7 +244,7 @@ def test_ui_agent_builds_cards_from_tool_results_and_shows_summary_as_markdown_t
     from privacy_agent.scan import UI_OUTPUTS, ui_agent
     backend = ScriptedBackend([ModelTurn(calls=[ToolCall("email_scan"), ToolCall("breach_lookup")]),
                                ModelTurn(text="**What matters most:** one account and one breach.")])
-    rows = list(ui_agent("a@example.com", "other", backend, dispatch_fn=_agent_dispatch, entries=[], routes={}))
+    rows = list(ui_agent("a@example.com", backend, dispatch_fn=_agent_dispatch, entries=[], routes={}))
     assert all(len(r) == UI_OUTPUTS for r in rows)
     trace, report, checklist, summary, files = rows[-1]
     assert "Etsy" in report and "SampleBreach" in report          # cards come from the tool results
@@ -257,7 +257,7 @@ def test_ui_agent_notes_when_the_step_limit_cut_the_answer_short():
     from privacy_agent.llm import ModelTurn, ScriptedBackend, ToolCall
     from privacy_agent.scan import ui_agent
     backend = ScriptedBackend([ModelTurn(calls=[ToolCall("breach_lookup")]), ModelTurn(text="partial answer")])
-    rows = list(ui_agent("a@example.com", "other", backend, max_steps=2, dispatch_fn=_agent_dispatch,
+    rows = list(ui_agent("a@example.com", backend, max_steps=2, dispatch_fn=_agent_dispatch,
                          entries=[], routes={}))
     assert "step limit" in rows[-1][3]
 
@@ -265,9 +265,9 @@ def test_ui_agent_notes_when_the_step_limit_cut_the_answer_short():
 def test_ui_agent_bad_email_and_backend_error_are_shown_not_raised():
     from privacy_agent.llm import ModelTurn, ScriptedBackend
     from privacy_agent.scan import ui_agent
-    rows = list(ui_agent("nope", "other", ScriptedBackend([]), dispatch_fn=_agent_dispatch, entries=[], routes={}))
+    rows = list(ui_agent("nope", ScriptedBackend([]), dispatch_fn=_agent_dispatch, entries=[], routes={}))
     assert rows[-1][0].startswith("**Error:**")
-    rows = list(ui_agent("a@example.com", "other", ScriptedBackend([]), dispatch_fn=_agent_dispatch,
+    rows = list(ui_agent("a@example.com", ScriptedBackend([]), dispatch_fn=_agent_dispatch,
                          entries=[], routes={}))
     assert "failed" in rows[-1][1].lower()
 
@@ -302,7 +302,7 @@ def test_ui_agent_removes_made_up_link_and_keeps_approved_link():
     assert fake not in {e.get(k) for e in load_entries() for k in ("opt_out_url", "source_url")}
     backend = ScriptedBackend([ModelTurn(calls=[ToolCall("breach_lookup")]),
                                ModelTurn(text=f"Open {good} first, then {fake} to finish.")])
-    summary = list(ui_agent("a@example.com", "other", backend, dispatch_fn=_agent_dispatch,
+    summary = list(ui_agent("a@example.com", backend, dispatch_fn=_agent_dispatch,
                             entries=[], routes={}))[-1][3]
     assert good in summary
     assert fake not in summary and "made-up-optout" not in summary
@@ -320,7 +320,7 @@ def test_ui_agent_warns_when_model_says_no_breaches_but_breach_check_failed():
     from privacy_agent.scan import ui_agent
     backend = ScriptedBackend([ModelTurn(calls=[ToolCall("breach_lookup")]),
                                ModelTurn(text="Good news: no breaches for this email.")])
-    summary = list(ui_agent("a@example.com", "other", backend, dispatch_fn=_failed_breach_dispatch,
+    summary = list(ui_agent("a@example.com", backend, dispatch_fn=_failed_breach_dispatch,
                             entries=[], routes={}))[-1][3]
     warn = summary.index("breach check did not run")
     assert summary.startswith("> **Warning:**") and warn < summary.index("Good news")   # above the model text
@@ -410,14 +410,26 @@ def test_agent_extras_counts_checklist_and_shows_every_draft():
     assert "Drafts the agent" not in agent_extras([], entries)
 
 
-def test_agent_extras_names_breached_services_with_no_draft():
+def test_agent_extras_says_how_many_breached_services_got_a_draft_in_one_line():
     from privacy_agent.scan import agent_extras
     ev = [{"type": "observation", "name": "breach_lookup",
            "result": {"status": "ok", "data": {"breaches": [{"name": "8fit"}, {"name": "Deezer"}]}}},
           {"type": "observation", "name": "draft_erasure_request",
            "result": {"status": "ok", "data": {"platform": "8fit.com", "body": "B"}}}]
     out = agent_extras(ev, [])
-    assert "No draft was made for:** Deezer." in out and "made for:** 8fit" not in out
+    assert "Drafts were made for 1 of 2 breached services." in out
+    assert "No draft was made for" not in out and "Deezer" not in out.split("Drafts were made")[1]
+
+
+def test_agent_extras_draft_count_uses_the_real_breach_total():
+    from privacy_agent.scan import agent_extras
+    ev = [{"type": "observation", "name": "breach_lookup",
+           "result": {"status": "ok", "data": {"breach_count": 250,
+                                                "breaches": [f"Breach{i}" for i in range(100)]}}}]
+    out = agent_extras(ev, [])
+    assert "Drafts were made for 0 of 250 breached services." in out
+    assert "showing the first 100 of 250" in out
+    assert "Drafts were made" not in agent_extras([], [])  # no breach check: no line
 
 
 # ---------------------------------------------------------------- 3-minute limit, progress, timeouts
@@ -600,3 +612,184 @@ def test_no_fallback_notice_when_the_main_scanner_ran():
     from privacy_agent.scan import render_cards_html
     merged = merge_findings(email_scan=fake_dispatch("email_scan", {}, {}))
     assert merged["fallback_notice"] is None and "weaker check" not in render_cards_html(merged)
+
+
+# ---------------------------------------------------------------- jurisdiction, breach totals, not-run labels
+
+def test_written_request_cites_all_three_laws():
+    from privacy_agent.scan import written_request
+    txt = written_request("Epieos")
+    assert "General Data Protection Regulation" in txt and "UK GDPR" in txt and "1798.105" in txt
+    assert "whichever applies to me" in txt and "[YOUR EMAIL ADDRESS]" in txt
+
+
+def test_no_jurisdiction_parameter_anywhere():
+    import inspect
+    from privacy_agent.agent import run_agent
+    from privacy_agent.scan import ui_agent
+    for fn in (run_agent, ui_agent):
+        assert "jurisdiction" not in inspect.signature(fn).parameters, fn.__name__
+    src = (__import__("pathlib").Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert "JURISDICTIONS" not in src and "Jurisdiction" not in src
+
+
+def test_approved_links_include_registry_opt_out_emails():
+    from privacy_agent.scan import approved_links, strip_unapproved_links
+    allowed = approved_links([{"opt_out_url": "https://good.example/opt-out", "opt_out_email": "privacy@good.example"}])
+    out, removed = strip_unapproved_links("Write to privacy@good.example or support@made-up.example.", allowed)
+    assert "privacy@good.example" in out and removed == ["support@made-up.example"]
+
+
+def test_ui_agent_keeps_an_opt_out_email_from_playbooks_json():
+    from privacy_agent.llm import ModelTurn, ScriptedBackend, ToolCall
+    from privacy_agent.scan import ui_agent
+    addr = next(e["opt_out_email"] for e in load_entries() if e.get("opt_out_email"))
+    backend = ScriptedBackend([ModelTurn(calls=[ToolCall("breach_lookup")]),
+                               ModelTurn(text=f"Email {addr} to opt out.")])
+    summary = list(ui_agent("a@example.com", backend, dispatch_fn=_agent_dispatch, entries=[], routes={}))[-1][3]
+    assert f"Email {addr} to opt out." in summary and "Removed" not in summary
+
+
+def _breach_merged(total=250, listed=100):
+    from privacy_agent.merge import merge_findings
+    return merge_findings(breach=result("ok", {"breach_count": total,
+                                               "breaches": [f"Breach{i}" for i in range(listed)]}, "x"))
+
+
+def test_report_counts_show_the_real_breach_total_and_the_cut():
+    from privacy_agent.scan import render_cards_html, render_exposure
+    m = _breach_merged()
+    assert m["summary"]["breaches"] == 250 and len(m["breaches"]) == 100
+    html, md = render_cards_html(m), render_exposure(m)
+    assert "<b>250</b> breaches" in html and "showing the first 100 of 250" in html
+    assert "Breaches: **250**" in md and "showing the first 100 of 250" in md
+    small = _breach_merged(total=2, listed=2)
+    assert "showing the first" not in render_cards_html(small) + render_exposure(small)
+
+
+def test_breach_status_line_uses_breach_count_and_says_showing_first_100():
+    from privacy_agent.scan import breach_status_line
+    ev = [{"type": "observation", "name": "breach_lookup",
+           "result": result("ok", {"breach_count": 250, "breaches": [f"B{i}" for i in range(100)]}, "x")}]
+    line = breach_status_line(ev)
+    assert line.startswith("Breach check: 250 breaches found") and "(showing the first 100 of 250)" in line
+
+
+def test_checks_that_did_not_run_say_so_instead_of_zero():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import BREACH_NOT_RUN, USER_NOT_RUN, render_cards_html, render_exposure
+    email_only = merge_findings(email_scan=result("ok", {"hits": [], "checked": 3}, "user-scanner"))
+    html, md = render_cards_html(email_only), render_exposure(email_only)
+    for out in (html, md):
+        assert USER_NOT_RUN in out and BREACH_NOT_RUN in out
+    assert "<b>0</b> possible" not in html and "<b>0</b> breaches" not in html
+    assert "Possible matches: **0**" not in md and "Breaches: **0**" not in md
+    ran = merge_findings(username_scans=[result("ok", {"hits": []}, "u")], breach=result("ok", {"breaches": []}, "x"))
+    html, md = render_cards_html(ran), render_exposure(ran)
+    assert "<b>0</b> possible matches" in html and "<b>0</b> breaches" in html
+    assert USER_NOT_RUN not in html + md and BREACH_NOT_RUN not in html + md
+    failed = merge_findings(breach=result("error", source="x", error="HTTP 500"))
+    assert BREACH_NOT_RUN in render_cards_html(failed)
+
+
+def _box(html: str, title: str) -> str:
+    start = html.index(f"<b>{title}</b>")
+    return html[start:html.index('<div class="box">', start) if '<div class="box">' in html[start:] else None]
+
+
+def test_summary_boxes_use_confirmed_accounts_only():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import ONLY_POSSIBLE, render_cards_html
+    email = result("ok", {"hits": [{"site": "Etsy", "url": "https://www.etsy.com", "source": "user-scanner",
+                                    "details": {"name": "Sample Owner", "username": "sampleowner"},
+                                    "avatar": "https://img.example/owner.png"}]}, "user-scanner")
+    user = result("ok", {"hits": [{"site": "Medium", "url": "https://medium.com/@stranger", "source": "user-scanner",
+                                   "details": {"name": "Some Stranger", "username": "stranger"},
+                                   "avatar": "https://img.example/stranger.png"}]}, "user-scanner")
+    html = render_cards_html(merge_findings(email_scan=email, username_scans=[user]))
+    for title in ("Names shown by sites", "Usernames", "Profile pictures"):
+        box = _box(html, title)
+        assert "Stranger" not in box and "stranger" not in box, title
+    assert "Sample Owner" in _box(html, "Names shown by sites") and "sampleowner" in _box(html, "Usernames")
+    assert "owner.png" in _box(html, "Profile pictures")
+    assert "stranger" in html  # the possible match still has its own card
+
+
+def test_summary_boxes_say_only_possible_matches_when_no_confirmed_values():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import ONLY_POSSIBLE, render_cards_html
+    user = result("ok", {"hits": [{"site": "Medium", "url": "https://medium.com/@stranger", "source": "user-scanner",
+                                   "details": {"name": "Some Stranger", "username": "stranger"},
+                                   "avatar": "https://img.example/stranger.png"}]}, "user-scanner")
+    html = render_cards_html(merge_findings(username_scans=[user]))
+    for title in ("Names shown by sites", "Usernames", "Profile pictures"):
+        box = _box(html, title)
+        assert ONLY_POSSIBLE in box and "stranger.png" not in box and "Some Stranger" not in box, title
+    nothing = render_cards_html(merge_findings(email_scan=result("ok", {"hits": []}, "user-scanner")))
+    assert ONLY_POSSIBLE not in nothing and "none reported" in _box(nothing, "Usernames")
+
+
+def test_ui_agent_shows_starting_notice_before_the_first_model_call():
+    from privacy_agent.llm import ModelTurn, ScriptedBackend
+    from privacy_agent.scan import ui_agent
+
+    class Watch(ScriptedBackend):
+        def generate(self, allow_tools=True):
+            seen.append(len(rows))
+            return super().generate(allow_tools)
+
+    seen, rows = [], []
+    for r in ui_agent("a@example.com", Watch([ModelTurn(text="done")]), dispatch_fn=_agent_dispatch,
+                      entries=[], routes={}):
+        rows.append(r)
+    assert seen and seen[0] == 1  # one row was already on the page when the model was first called
+    assert "Agent starting..." in rows[0][1] and "notebook open" in rows[0][1]
+
+
+def test_user_facing_text_mentions_the_notebook_not_a_terminal():
+    import pathlib
+    from privacy_agent import banner
+    from privacy_agent import scan
+    root = pathlib.Path(__file__).resolve().parents[1]
+    assert "terminal" not in (" ".join(scan.AGENT_RUNNING + scan.AGENT_STARTING)).lower()
+    assert "notebook open" in scan.AGENT_RUNNING[1]
+    assert "local-first" not in banner.banner_html()
+    assert "terminal" not in (root / "app.py").read_text(encoding="utf-8").lower()
+
+
+def test_gradio_report_lists_errored_and_skipped_sites_as_not_checked():
+    """Replaces the old report.py test: both Gradio renderers count errored and skipped sites as NOT checked."""
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import render_cards_html, render_exposure
+    d = {"hits": [], "hit_count": 0, "checked": 7, "absent": 7, "errors": 2, "skipped": 1,
+         "error_sites": ["BlockedA", "BlockedB"], "skipped_sites": ["LoudSite"]}
+    merged = merge_findings(email_scan=result("ok", d, "user-scanner"))
+    html, md = render_cards_html(merged), render_exposure(merged)
+    for out in (html, md):
+        assert "Could not check" in out
+        assert "2 sites errored or were blocked during the email scan and were not checked." in out
+        assert "1 sites were skipped in the email scan" in out
+    assert "BlockedA" in html and "BlockedB" in html and "LoudSite" in html
+    assert "Sites that errored or blocked the check (2)" in html
+    assert "Sites skipped to avoid sending a password-reset email (1)" in html
+
+
+def test_holehe_fallback_errored_and_rate_limited_sites_are_not_checked():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import render_cards_html, render_exposure
+    fb = result("ok", {"confirmed_accounts": ["sample.example"], "rate_limited_or_unchecked": ["a.example"],
+                       "errored": ["b.example", "c.example"],
+                       "holehe_counts": {"registered": 1, "not_registered": 7, "rate_limited": 1}}, "holehe")
+    fb["fallback"] = True
+    merged = merge_findings(email_scan=fb)
+    assert merged["not_checked"]["email_errors"] == ["b.example", "c.example", "a.example"]
+    html, md = render_cards_html(merged), render_exposure(merged)
+    for out in (html, md):
+        assert "2 sites errored during the fallback email check and were not checked." in out
+        assert "1 sites rate-limited or did not answer the fallback email check and were not checked." in out
+    assert "Sites that errored or blocked the check (3)" in html
+    assert all(d in html for d in ("a.example", "b.example", "c.example"))
+    assert merged["summary"]["confirmed"] == 1  # the confirmed account is still shown
+    clean = merge_findings(email_scan=result("ok", {"confirmed_accounts": [], "errored": [],
+                                                    "rate_limited_or_unchecked": []}, "holehe"))
+    assert clean["could_not_check"] == [] and clean["not_checked"]["email_errors"] == []

@@ -52,7 +52,7 @@ def breach_lookup(email: str) -> dict:
     dropped = len(raw) - len(names)
     note = None
     if len(names) > MAX_BREACHES:
-        note = f"{len(names)} breaches; only the first {MAX_BREACHES} are listed."
+        note = f"{len(names)} breaches; showing the first {MAX_BREACHES} of {len(names)}."
     if dropped:
         note = (note + " " if note else "") + f"{dropped} breach name(s) had unexpected characters and were dropped."
     return result("ok", {"breach_count": len(names), "breaches": names[:MAX_BREACHES]}, SOURCE, note=note)

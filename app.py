@@ -15,8 +15,6 @@ from privacy_agent.banner import banner_html  # noqa: E402
 from privacy_agent.llm import LLMError, make_backend  # noqa: E402
 from privacy_agent.scan import ui_agent, ui_sample, ui_scan  # noqa: E402
 
-JURISDICTIONS = [("EU / EEA (GDPR)", "gdpr"), ("UK (UK GDPR)", "uk_gdpr"),
-                 ("California (CCPA)", "ccpa"), ("Other", "other")]
 BLANK = ("", "", "", None)  # after the trace: report, checklist, drafts, files
 NO_KEY = ("No Groq key found. Add a Colab Secret named `GROQ_API_KEY` (key icon, left sidebar), "
           "turn on notebook access, and run the launch cell again.")
@@ -52,7 +50,7 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
     """The page. groq_key lives only in this closure."""
     groq_key = (groq_key or "").strip() or None
 
-    def audit_agent(email, full_name, jurisdiction):
+    def audit_agent(email, full_name):
         if not groq_key:
             yield (f"**Error:** {NO_KEY}",) + BLANK
             return
@@ -61,7 +59,7 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
         except (ValueError, LLMError) as e:
             yield (f"**Error:** {e}",) + BLANK
             return
-        yield from ui_agent(email, jurisdiction, backend, full_name=(full_name or "").strip() or None)
+        yield from ui_agent(email, backend, full_name=(full_name or "").strip() or None)
 
     with gr.Blocks(title="OSINT Privacy Redactor", delete_cache=DELETE_CACHE) as demo:
         gr.HTML(banner_html())
@@ -76,7 +74,6 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
             email = gr.Textbox(label="Your email address", scale=3)
             username = gr.Textbox(label="Your username", scale=3, visible=False)
             full_name = gr.Textbox(label="Full name (optional, agentic mode only)", scale=2)
-            jurisdiction = gr.Dropdown(JURISDICTIONS, value="gdpr", label="Jurisdiction (agentic mode)")
         pivot = gr.Checkbox(label="Also search the usernames the sites report for my email "
                                   "(finds profile links; slower)", value=True)
         gr.Markdown("_Use this on addresses and usernames you own or have permission to check._")
@@ -103,7 +100,7 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
         mode.change(show_fields, mode, [email, username])
         run_plain.click(ui_scan, [mode, email, username, pivot], outs)
         show_sample.click(ui_sample, None, outs)
-        run_agent_btn.click(audit_agent, [email, full_name, jurisdiction], outs)
+        run_agent_btn.click(audit_agent, [email, full_name], outs)
     return demo
 
 

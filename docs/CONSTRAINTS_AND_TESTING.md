@@ -11,7 +11,7 @@
 - holehe CSV/text parsing; footprint never pads results; `unavailable` when no source can run.
 - Breach parsing, 404 handled as "not found, not proof", network failure as `unavailable`.
 - Playbook exact/alias/unknown lookups; unverified entries are flagged.
-- Erasure drafts cite the correct law per jurisdiction; invalid domains rejected.
+- Erasure drafts cite GDPR Art. 17, UK GDPR Art. 17 and CCPA s. 1798.105 together (no jurisdiction choice); invalid domains rejected.
 - Agent loop with a scripted backend: tools run and observations are fed back; email pinned and hidden from the model; repeated calls cached; step limit enforced; backend failure becomes an error event.
 
 ## Manual checks (need network / keys; record results here)

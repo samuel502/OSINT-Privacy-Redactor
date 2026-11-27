@@ -45,10 +45,28 @@ def redact(obj, secrets: list):
     return obj
 
 
+INTERNAL_PLAYBOOK_FIELDS = ("verified", "last_verified")  # tracking only (CLAUDE.md rule 6); not for the model
+
+
+def _without_verified(data: dict) -> dict:
+    """search_playbooks data with the internal tracking fields dropped from every match."""
+    def clean(ms):
+        return [{k: v for k, v in m.items() if k not in INTERNAL_PLAYBOOK_FIELDS} if isinstance(m, dict) else m
+                for m in ms] if isinstance(ms, list) else ms
+    out = dict(data)
+    if "matches" in out:
+        out["matches"] = clean(out["matches"])
+    if isinstance(out.get("results"), dict):
+        out["results"] = {q: clean(ms) for q, ms in out["results"].items()}
+    return out
+
+
 def model_view(name: str, obs: dict) -> dict:
     """Only what the model needs. Avatar links are dropped everywhere; a username hit's profile
     details are dropped too, since that page may belong to a stranger who wrote anything in it."""
     data = obs.get("data")
+    if name == "search_playbooks" and isinstance(data, dict):
+        return {**obs, "data": _without_verified(data)}
     if not isinstance(data, dict) or not isinstance(data.get("hits"), list):
         return obs
     hits = []
@@ -126,7 +144,7 @@ Final answer: plain language, under 200 words, no tables, no code blocks. Three 
 1. What matters most: 2 to 4 sentences with the counts from the FACTS note and anything notable (breaches, usernames found).
 2. What to do next: a numbered list of at most 4 steps, only these kinds:
    - Opt out of the OSINT lookup sites: tell the user to open the "Opt-out checklist" tab, and name up to 3 sites from your search_playbooks results.
-   - If you called draft_erasure_request for a breached service, say which service. The app prints every draft under your answer; the user sends them themselves. Draft one for EACH breached service.
+   - If you called draft_erasure_request for a breached service, say which service. The app prints every draft under your answer; the user sends them themselves. Draft for up to 8 breached services, choosing first those that also appear among the confirmed accounts.
    - For a site whose route is a written email, say its card in the "Opt-out checklist" tab has a copy-paste draft. Do not say "the draft below" for it.
    - Re-run later (without a VPN) for the sites that errored.
    Never tell the user to send requests to, delete, or close the accounts email_scan found, and never mention a draft you did not produce.
@@ -152,17 +170,22 @@ def facts_note(cache: dict) -> str:
     if users and "username search" in s["checks_ok"]:
         parts.append(f"possible username matches: {s['possible']}")
     if "breaches" in s["checks_ok"]:
-        parts.append("breaches: " + (", ".join(m["breaches"]) or "none"))
+        if s["breaches"]:
+            listed = m["breaches"]
+            cut = f" (showing the first {len(listed)} of {s['breaches']})" if len(listed) < s["breaches"] else ""
+            parts.append(f"breaches: {s['breaches']} total: " + ", ".join(listed) + cut)
+        else:
+            parts.append("breaches: none")
     if s["checks_failed"]:
         parts.append("checks that did NOT run: " + ", ".join(s["checks_failed"]))
     return ("FACTS from the tools so far (computed in code, quote exactly): " + "; ".join(parts) + ".") if parts else ""
 
 
-def run_agent(email: str, jurisdiction: str, backend, max_steps: int = 14,
+def run_agent(email: str, backend, max_steps: int = 14,
               dispatch_fn=dispatch, full_name: str | None = None):
     """Generator of event dicts: model / tool_call / observation / final / error."""
     email = validate_email(email)
-    ctx = {"email": email, "jurisdiction": jurisdiction, "full_name": full_name}
+    ctx = {"email": email, "full_name": full_name}
     cache: dict = {}
     used: dict = {}
     secrets = _secrets(ctx)
@@ -170,7 +193,7 @@ def run_agent(email: str, jurisdiction: str, backend, max_steps: int = 14,
     max_obs = getattr(backend, "MAX_OBS_CHARS", None)
     try:
         backend.start(SYSTEM_PROMPT,
-                      f"Check my own email address. My legal jurisdiction: {jurisdiction}. "
+                      "Check my own email address. "
                       "Find what is findable about it and which OSINT lookup sites I should opt out of.")
         for step in range(1, max_steps + 1):
             last = step == max_steps

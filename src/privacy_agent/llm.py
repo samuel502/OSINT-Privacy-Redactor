@@ -16,6 +16,15 @@ class LLMError(RuntimeError):
     pass
 
 
+GROQ_TIMEOUT_S = 60  # a hung request fails after this, with a clear message
+
+
+def _groq_client(key: str):
+    from groq import Groq
+    # max_retries=0: the SDK would otherwise retry a timed-out call twice (3 x 60 s); _call retries 429s itself.
+    return Groq(api_key=key, timeout=GROQ_TIMEOUT_S, max_retries=0)
+
+
 @dataclass
 class ToolCall:
     name: str
@@ -47,8 +56,7 @@ class GroqBackend:
             key = api_key or os.environ.get("GROQ_API_KEY")
             if not key:
                 raise LLMError("No Groq API key. Add GROQ_API_KEY to Colab Secrets.")
-            from groq import Groq
-            client = Groq(api_key=key)
+            client = _groq_client(key)
         self.client = client
         # Check console.groq.com/docs/models; model names rotate. Override with GROQ_MODEL.
         self.model = model or os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
@@ -83,6 +91,9 @@ class GroqBackend:
                     continue
                 if "tool_use_failed" in str(e) and attempt < 2:  # malformed tool call; retry
                     continue
+                if "Timeout" in type(e).__name__:  # groq.APITimeoutError
+                    raise LLMError(f"The Groq request got no answer within {GROQ_TIMEOUT_S} seconds and was "
+                                   "stopped. Check the connection and run the audit again.") from e
                 if status == 429 or type(e).__name__ == "RateLimitError":
                     raise LLMError("Groq rate limit (429). Wait a minute or check console.groq.com limits.") from e
                 raise LLMError(f"Groq API error ({type(e).__name__}): {e}") from e
