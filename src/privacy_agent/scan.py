@@ -342,7 +342,7 @@ def _card(a: dict) -> str:
     rem = a.get("removal", {})
     rm = ""
     if rem.get("status") in ("verified", "unverified") and rem.get("url"):
-        rm = f' &middot; {_link(rem["url"], "Removal route (" + ("verified" if rem["status"] == "verified" else "researched, not tested") + ")")}'
+        rm = f' &middot; {_link(rem["url"], "Removal route")}'
     return (f'<div class="card"><div class="head">{pic}<div><div class="nm">{name}</div>{cat}</div></div>'
             f'<div class="tag">{_e(tag)}</div><dl>{rows}</dl>'
             f'<div class="foot">{link}{rm}</div></div>')
@@ -457,23 +457,21 @@ def render_optout(entries: list[dict]) -> str:
         return "No OSINT-site routes are loaded."
     out = ["## Opt out of OSINT lookup sites", "",
            "These sites can profile an email or username. Each route below was researched from the site's own "
-           "page or a guide. **Only entries marked verified have been tested.** Confirm the steps on the site.", ""]
+           "page or a guide. Confirm the steps on each site.", ""]
     for tier in (1, 2, 3):
         group = sorted((e for e in sites if _tier(e) == tier), key=lambda e: e["name"].lower())
         if not group:
             continue
-        out += [f"### {TIER_NAMES[tier]}", "", "| Site | Status | What to do |", "| --- | --- | --- |"]
+        out += [f"### {TIER_NAMES[tier]}", "", "| Site | What to do |", "| --- | --- |"]
         for e in group:
-            status = "verified " + (e.get("last_verified") or "") if e.get("verified") else "researched, not tested"
             link = e.get("opt_out_url") or e.get("opt_out_email") or ""
-            out.append(f"| [{_cell(e['name'])}]({link}) | {status} | {_cell(e.get('steps_summary'), 500)} |" if link
-                       else f"| {_cell(e['name'])} | {status} | {_cell(e.get('steps_summary'), 500)} |")
+            out.append(f"| [{_cell(e['name'])}]({link}) | {_cell(e.get('steps_summary'), 500)} |" if link
+                       else f"| {_cell(e['name'])} | {_cell(e.get('steps_summary'), 500)} |")
         out.append("")
     return "\n".join(out)
 
 
 OPTOUT_CSS = CSS.replace("</style>", """
-.xp .chip.ok{border-color:#2e9e5b}.xp .chip.todo{border-color:#d9a400}
 .xp details{margin-top:8px;font-size:13px}.xp pre{white-space:pre-wrap;margin:6px 0 0;padding:8px;border:1px solid var(--b);border-radius:8px;background:var(--bg)}
 .xp .steps{margin:6px 0}
 </style>""")
@@ -490,9 +488,6 @@ def written_request(site: str) -> str:
 
 
 def _optout_card(e: dict) -> str:
-    verified = bool(e.get("verified"))
-    status = (f'<span class="chip ok">verified {_e(e.get("last_verified") or "", 12)}</span>' if verified
-              else '<span class="chip todo">researched, not tested</span>')
     chips = []
     if e.get("requires_email_confirmation"):
         chips.append("confirm by email")
@@ -508,7 +503,7 @@ def _optout_card(e: dict) -> str:
         mail = (f'<div class="foot">Send to: <b>{_e(e["opt_out_email"], 80)}</b></div>'
                 f'<details><summary>Draft email (copy and paste)</summary><pre>{_e(written_request(e["name"]), 1500)}</pre></details>')
     return (f'<div class="card"><div class="nm">{_e(e["name"], 60)}</div>'
-            f'<div style="margin:6px 0">{status}{chips_html}</div>'
+            f'<div style="margin:6px 0">{chips_html}</div>'
             f'<div class="steps">{_e(e.get("steps_summary"), 600)}</div>'
             f'<div class="foot">{link}{" &middot; " + src if src else ""}</div>{mail}</div>')
 
@@ -519,8 +514,7 @@ def render_optout_html(entries: list[dict]) -> str:
         return html_notice("No OSINT-site routes are loaded.")
     out = [OPTOUT_CSS, '<div class="xp"><h3>Opt out of OSINT lookup sites</h3>'
            '<p class="sub">These sites can profile an email or username. Each route was researched from the '
-           'site\'s own page or a guide. Only entries marked <b>verified</b> have been tested, so confirm the steps '
-           'on the site. We do not know which of these sites actually list you: most hide that behind a bot check.</p>']
+           'site\'s own page or a guide. Confirm the steps on each site. We do not know which of these sites actually list you: most hide that behind a bot check.</p>']
     for tier in (1, 2, 3):
         group = sorted((e for e in sites if _tier(e) == tier), key=lambda e: e["name"].lower())
         if group:
@@ -579,29 +573,48 @@ def ui_scan(mode, email, username, pivot=False, dispatch_fn=dispatch, entries=No
 
 
 _URL_RE = __import__("re").compile(r"https?://[^\s)>\]\"'`]+|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_MD_LINK_RE = __import__("re").compile(r"\[([^\]\n]*)\]\(\s*<?(" + _URL_RE.pattern + r")>?\s*\)")
+_TRAIL = ".,;:*"
+REMOVED = "[link removed]"
 
 
-def ungrounded_links(text: str, events: list) -> list:
-    """Links or email addresses in the agent's answer that no tool result contains (likely invented)."""
-    seen = json.dumps([e.get("result") for e in events if e.get("type") == "observation"], default=str).lower()
-    out = []
-    for m in _URL_RE.findall(text or ""):
-        m = m.rstrip(".,;:*")
-        if m.lower() not in seen and m not in out:
-            out.append(m)
-    return out
+def _norm(u: str) -> str:
+    return u.rstrip(_TRAIL).rstrip("/").lower()
 
 
-_VERIFIED_RE = __import__("re").compile(
-    r"(?<![\w-])(?<!not )(?<!no )(?<!un)(?<!n't )(?<!never )verified\b(?!\s*(=|:)?\s*false)", __import__("re").I)
+def approved_links(entries: list) -> set:
+    """Normalised opt_out_url and source_url values from the playbook registry."""
+    return {_norm(e[k]) for e in entries for k in ("opt_out_url", "source_url")
+            if isinstance(e.get(k), str) and e[k].strip()}
 
 
-def unsupported_verified(text: str, events: list) -> bool:
-    """True if the answer calls something 'verified' but no tool result says verified is true."""
-    if not _VERIFIED_RE.search(text or ""):
-        return False
-    return not any('"verified": true' in json.dumps(e.get("result"), default=str).lower()
-                   for e in events if e.get("type") == "observation")
+def strip_unapproved_links(text: str, allowed: set) -> tuple[str, list]:
+    """Remove every URL and email address that is not an approved registry link.
+
+    Returns (clean_text, removed). A Markdown link [label](url) keeps its label; trailing
+    punctuation after a bare link is kept so the sentence still reads.
+    """
+    removed = []
+
+    def gone(u: str) -> bool:
+        u = u.rstrip(_TRAIL)
+        if _norm(u) in allowed:
+            return False
+        if u not in removed:
+            removed.append(u)
+        return True
+
+    def md(m):
+        return f"{m.group(1)} {REMOVED}".strip() if gone(m.group(2)) else m.group(0)
+
+    def bare(m):
+        raw = m.group(0)
+        core = raw.rstrip(_TRAIL)
+        return (REMOVED + raw[len(core):]) if gone(core) else raw
+
+    out = _MD_LINK_RE.sub(md, text or "")
+    out = _URL_RE.sub(bare, out)
+    return out.replace(f"<{REMOVED}>", REMOVED), removed
 
 
 def merged_from_events(events: list, routes=None) -> dict:
@@ -620,13 +633,50 @@ def merged_from_events(events: list, routes=None) -> dict:
                           routes=routes if routes is not None else {}, profiles=obs.get("public_profiles"))
 
 
+_NO_BREACH_RE = __import__("re").compile(
+    # "no breach check ran" / "no breach result" are about the check, not a claim of zero breaches
+    r"\b(no|zero|0|not\s+any)\s+(known\s+|data\s+|reported\s+)?breach(es)?\b(?!\s+(check|lookup|result|data))"
+    r"|\bnot\s+(been\s+)?(found|seen|listed|involved|exposed|included|part|pwned)\s+(in|of)\s+any\s+(known\s+)?(data\s+)?breach"
+    r"|\b(wasn't|was\s+not|isn't|is\s+not|hasn't\s+been|has\s+not\s+been)\s+(found\s+|seen\s+|listed\s+|involved\s+|exposed\s+)?in\s+any\s+(known\s+)?(data\s+)?breach"
+    r"|\bnever\s+(been\s+)?(breached|pwned|exposed\s+in\s+a\s+breach)",
+    __import__("re").I)
+
+
+def breach_observation(events: list) -> dict | None:
+    """The last breach_lookup result the agent got, or None if it never called the tool."""
+    obs = [e["result"] for e in events if e.get("type") == "observation" and e.get("name") == "breach_lookup"]
+    return obs[-1] if obs else None
+
+
+def breach_status_line(events: list) -> str:
+    """One line, written by code from the real breach_lookup result (never from the model's text)."""
+    r = breach_observation(events)
+    if not r or r.get("status") != "ok":
+        return "The breach check did not run, so there is no breach result."
+    data = r.get("data") or {}
+    names = [b.get("name") if isinstance(b, dict) else str(b) for b in data.get("breaches") or []]
+    names = [n for n in names if n]
+    n = data.get("breach_count")
+    n = n if isinstance(n, int) and n >= len(names) else len(names)
+    if not n:
+        return "Breach check: none found in this dataset, which is not proof the email was never exposed."
+    listed = ", ".join(md_escape(x) for x in names)
+    more = f" (only the first {len(names)} are listed)" if len(names) < n else ""
+    return f"Breach check: {n} breach{'es' if n != 1 else ''} found: {listed}{more}."
+
+
+def claims_no_breaches(text: str) -> bool:
+    return bool(_NO_BREACH_RE.search(text or ""))
+
+
 def agent_extras(events: list, entries: list) -> str:
-    """Parts of the summary that code writes, so they are complete: checklist counts and every draft made."""
+    """Parts of the summary that code writes, so they are complete: the breach result, checklist counts
+    and every draft made."""
     sites = [e for e in entries if e.get("category") == "lookup_service"]
-    out = []
+    out = [f"\n\n---\n**{breach_status_line(events)}**"]
     if sites:
         n = {t: sum(_tier(e) == t for e in sites) for t in (1, 2, 3)}
-        out.append(f"\n\n---\n**Opt-out checklist:** the next tab lists all {len(sites)} OSINT lookup sites with steps: "
+        out.append(f"\n\n**Opt-out checklist:** the next tab lists all {len(sites)} OSINT lookup sites with steps: "
                    f"{n[1]} are a form plus an email link or code, {n[2]} need a bot check you click, "
                    f"{n[3]} are a written email request.")
     drafts = [e["result"]["data"] for e in events
@@ -679,14 +729,14 @@ def ui_agent(email, jurisdiction, backend, full_name=None, max_steps=14, dispatc
         yield ("\n\n".join(trace), html_notice("The agent run failed", events[-1]["text"]), "", "", None)
         return
     note = ""
-    bad = ungrounded_links(final["text"], events) if final else []
-    if bad:
-        note += ("> **Warning:** the agent wrote these links or addresses, but no tool returned them, so they may "
-                 "be wrong. Do not rely on them without checking the site yourself: " + ", ".join(f"`{b}`" for b in bad) + "\n\n")
-    if final and unsupported_verified(final["text"], events):
-        note += ("> **Warning:** the agent calls a route \"verified\", but no tool result says any route was "
-                 "verified. Treat those routes as researched, not tested.\n\n")
+    text, removed = strip_unapproved_links(final["text"] if final else "", approved_links(load_entries()))
+    if final and claims_no_breaches(text) and (breach_observation(events) or {}).get("status") != "ok":
+        note += ("> **Warning:** the agent says no breaches were found, but the breach check did not run. "
+                 "There is no breach result for this email; do not read this as \"no breaches\".\n\n")
+    if removed:
+        note += (f"> **Removed {len(removed)} link(s) or address(es)** the agent wrote that are not in the "
+                 "opt-out registry, so they may be invented. Use the links on the Opt-out tab.\n\n")
     if final and (final.get("truncated") or final.get("forced")):
         note += "_The agent hit its step limit, so this answer was cut short._\n\n"
     yield ("\n\n".join(trace), bundle["report_html"], render_optout_html(entries),
-           note + md_safe(final["text"] if final else "") + agent_extras(events, entries), write_files(bundle))
+           note + md_safe(text) + agent_extras(events, entries), write_files(bundle))

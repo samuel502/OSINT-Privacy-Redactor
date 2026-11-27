@@ -71,9 +71,10 @@ def test_email_is_not_in_step_text_for_model_free_path_json_raw_only():
     assert all("a@example.com" not in e["text"] for e in evs if e["type"] == "step")
 
 
-def test_optout_checklist_labels_unverified_and_groups():
+def test_optout_checklist_has_no_verified_labels_and_groups():
     md = render_optout(load_entries())
-    assert "researched, not tested" in md and "verified" in md
+    assert "researched, not tested" not in md and "verified" not in md.lower() and "| Status |" not in md
+    assert "Confirm the steps on each site." in md
     assert "Opt out of OSINT lookup sites" in md
 
 
@@ -277,21 +278,69 @@ def test_prompt_forbids_invented_links_and_account_deletion():
     assert "Do not tell the user to delete" in SYSTEM_PROMPT and "Never draft requests for the accounts" in SYSTEM_PROMPT and "under 200 words" in SYSTEM_PROMPT
 
 
-def test_ungrounded_links_are_flagged_and_grounded_ones_are_not():
-    from privacy_agent.scan import ungrounded_links
-    events = [{"type": "observation", "name": "search_playbooks",
-               "result": {"data": {"x": "https://x.com/settings/deactivate"}}}]
-    text = "Use https://x.com/settings/deactivate. Or write to support@8fit.com, see https://www.etsy.com/delete."
-    assert ungrounded_links(text, events) == ["support@8fit.com", "https://www.etsy.com/delete"]
+def test_strip_unapproved_links_keeps_registry_links_and_removes_the_rest():
+    from privacy_agent.scan import REMOVED, approved_links, strip_unapproved_links
+    allowed = approved_links([{"opt_out_url": "https://good.example/opt-out", "source_url": "https://src.example/x"}])
+    text = ("Use https://good.example/opt-out. Or write to support@8fit.com, see [delete](https://www.etsy.com/delete) "
+            "and <https://src.example/x/>.")
+    out, removed = strip_unapproved_links(text, allowed)
+    assert removed == ["https://www.etsy.com/delete", "support@8fit.com"]
+    assert "https://good.example/opt-out." in out and "https://src.example/x/" in out
+    assert "etsy.com" not in out and "8fit" not in out
+    assert f"delete {REMOVED}" in out and f"write to {REMOVED}, see" in out
 
 
-def test_ui_agent_warns_about_invented_links():
+def _approved_registry_link():
+    return next(e["opt_out_url"] for e in load_entries() if e.get("opt_out_url"))
+
+
+def test_ui_agent_removes_made_up_link_and_keeps_approved_link():
+    from privacy_agent.llm import ModelTurn, ScriptedBackend, ToolCall
+    from privacy_agent.scan import REMOVED, ui_agent
+    good = _approved_registry_link()
+    fake = "https://made-up-optout.example/erase-me"
+    assert fake not in {e.get(k) for e in load_entries() for k in ("opt_out_url", "source_url")}
+    backend = ScriptedBackend([ModelTurn(calls=[ToolCall("breach_lookup")]),
+                               ModelTurn(text=f"Open {good} first, then {fake} to finish.")])
+    summary = list(ui_agent("a@example.com", "other", backend, dispatch_fn=_agent_dispatch,
+                            entries=[], routes={}))[-1][3]
+    assert good in summary
+    assert fake not in summary and "made-up-optout" not in summary
+    assert f"then {REMOVED} to finish" in summary and "Removed 1 link" in summary
+
+
+def _failed_breach_dispatch(name, args, ctx):
+    if name == "breach_lookup":
+        return result("error", source="xposedornot.com", error="Rate limited (free API ~1 req/s). Retry shortly.")
+    return _agent_dispatch(name, args, ctx)
+
+
+def test_ui_agent_warns_when_model_says_no_breaches_but_breach_check_failed():
     from privacy_agent.llm import ModelTurn, ScriptedBackend, ToolCall
     from privacy_agent.scan import ui_agent
     backend = ScriptedBackend([ModelTurn(calls=[ToolCall("breach_lookup")]),
-                               ModelTurn(text="Email support@8fit.com to erase it.")])
-    rows = list(ui_agent("a@example.com", "other", backend, dispatch_fn=_agent_dispatch, entries=[], routes={}))
-    assert "Warning" in rows[-1][3] and "support@8fit.com" in rows[-1][3]
+                               ModelTurn(text="Good news: no breaches for this email.")])
+    summary = list(ui_agent("a@example.com", "other", backend, dispatch_fn=_failed_breach_dispatch,
+                            entries=[], routes={}))[-1][3]
+    warn = summary.index("breach check did not run")
+    assert summary.startswith("> **Warning:**") and warn < summary.index("Good news")   # above the model text
+    assert "The breach check did not run, so there is no breach result." in summary   # code-written status line
+
+
+def test_breach_status_line_comes_from_the_real_observation():
+    from privacy_agent.scan import agent_extras, breach_status_line, claims_no_breaches
+    def obs(r):
+        return [{"type": "observation", "name": "breach_lookup", "result": r}]
+    found = obs(result("ok", {"breach_count": 2, "breaches": ["8fit", "Deezer"]}, "xposedornot.com"))
+    assert breach_status_line(found) == "Breach check: 2 breaches found: 8fit, Deezer."
+    none = obs(result("ok", {"breach_count": 0, "breaches": []}, "xposedornot.com"))
+    assert breach_status_line(none) == ("Breach check: none found in this dataset, which is not proof the email "
+                                        "was never exposed.")
+    for failed in ([], obs(result("unavailable", source="xposedornot.com", error="down"))):
+        assert breach_status_line(failed) == "The breach check did not run, so there is no breach result."
+    assert "Breach check: 2 breaches found" in agent_extras(found, [])
+    assert claims_no_breaches("No breaches were found.") and claims_no_breaches("It was not found in any breach.")
+    assert not claims_no_breaches("No breach check result is available.") and not claims_no_breaches("2 breaches")
 
 
 def test_optout_cards_show_full_steps_and_never_truncate():
@@ -300,7 +349,8 @@ def test_optout_cards_show_full_steps_and_never_truncate():
     out = render_optout_html([{"category": "lookup_service", "name": "Site", "steps_summary": long,
                                "opt_out_url": "https://site.example/optout", "verified": False,
                                "requires_email_confirmation": True, "needs_captcha": True}])
-    assert "END-OF-STEPS" in out and "researched, not tested" in out
+    assert "END-OF-STEPS" in out and "researched, not tested" not in out and "verified" not in out.lower()
+    assert "Confirm the steps on each site." in out
     assert "confirm by email" in out and "bot check: you click it" in out
     assert 'href="https://site.example/optout"' in out
 
@@ -310,7 +360,7 @@ def test_optout_card_for_email_route_has_copyable_draft_without_real_address():
     out = render_optout_html([{"category": "lookup_service", "name": "Epieos", "steps_summary": "No form.",
                                "opt_out_email": "contact@epieos.com", "verified": True, "last_verified": "2026-09-12"}])
     assert "contact@epieos.com" in out and "Draft email" in out and "[YOUR EMAIL ADDRESS]" in out
-    assert "verified 2026-09-12" in out
+    assert "verified" not in out.lower() and "2026-09-12" not in out
 
 
 def test_optout_html_escapes_registry_text():
@@ -324,18 +374,6 @@ def test_markdown_optout_no_longer_cuts_steps():
     from privacy_agent.scan import render_optout
     text = "a" * 300 + "ENDMARK"
     assert "ENDMARK" in render_optout([{"category": "lookup_service", "name": "S", "steps_summary": text}])
-
-
-def test_unsupported_verified_claim_is_flagged_but_negations_are_not():
-    from privacy_agent.scan import unsupported_verified
-    none = [{"type": "observation", "result": {"data": {"verified": False}}}]
-    yes = [{"type": "observation", "result": {"data": {"verified": True}}}]
-    assert unsupported_verified("Use the GDPR form (verified on their site).", none)
-    assert not unsupported_verified("The route is researched, not verified.", none)
-    assert not unsupported_verified("Playbook link (verified = false), confirm yourself.", none)
-    assert not unsupported_verified("Use the form (verified on their site).", yes)
-    assert not unsupported_verified("They have no verified opt-out playbooks.", none)
-    assert not unsupported_verified("Routes aren't verified yet.", none)
 
 
 def test_plain_scan_tells_the_user_the_summary_tab_needs_the_agent():
@@ -379,7 +417,7 @@ def test_agent_extras_names_breached_services_with_no_draft():
           {"type": "observation", "name": "draft_erasure_request",
            "result": {"status": "ok", "data": {"platform": "8fit.com", "body": "B"}}}]
     out = agent_extras(ev, [])
-    assert "No draft was made for:** Deezer" in out and "8fit," not in out
+    assert "No draft was made for:** Deezer." in out and "made for:** 8fit" not in out
 
 
 # ---------------------------------------------------------------- 3-minute limit, progress, timeouts

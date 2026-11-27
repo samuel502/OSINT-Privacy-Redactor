@@ -16,9 +16,7 @@ def test_every_entry_has_a_source_and_a_route():
         assert e.get("steps_summary"), e["domain"]
         has_route = e.get("opt_out_url") or e.get("opt_out_email") or e.get("nav_hint")
         assert has_route or "no URL on file" in e.get("notes", ""), e["domain"]  # seed gaps must say so
-        if e["domain"] not in {"github.com", "spotify.com", "google.com", "x.com", "reddit.com",
-                               "gravatar.com", "haveibeenpwned.com"}:
-            assert e.get("source_url"), f"{e['domain']} needs a source_url"
+        assert e.get("source_url"), f"{e['domain']} needs a source_url"
 
 
 def test_verified_entries_carry_a_date_and_unverified_do_not_pretend():

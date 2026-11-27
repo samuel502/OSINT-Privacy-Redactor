@@ -173,3 +173,8 @@ def test_undeclared_tool_is_refused_in_code():
     assert log == []  # the dispatcher was never reached
     obs = [e for e in events if e["type"] == "observation"]
     assert [o["result"]["status"] for o in obs] == ["error", "error"]
+
+
+def test_system_prompt_has_no_verified_or_researched_labels():
+    from privacy_agent.agent import SYSTEM_PROMPT
+    assert "researched, not tested" not in SYSTEM_PROMPT and "verified" not in SYSTEM_PROMPT.lower()

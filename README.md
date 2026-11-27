@@ -37,7 +37,7 @@ Every tool returns one shape (`status: ok | unavailable | error`). `unavailable`
 - **Colab only, no public link.** The page runs inside the notebook with `share=False`; there is no share link, login, local launcher or CLI. The Groq key comes only from Colab Secrets and is never saved.
 - **Password-reset-triggering sites are skipped by default**, because checking them can send the target a notification email.
 - **Intended for your own address.** The app has no ownership check, because nobody can prove ownership of an address by ticking a box. The UI and this README state the intended use instead: addresses and usernames you own or have permission to check. Looking up other people is out of scope for this project.
-- **No fabricated results.** Nothing is padded, defaulted or guessed. Unverified playbook entries are labelled.
+- **No fabricated results.** Nothing is padded, defaulted or guessed. Every playbook entry needs a `source_url`, and the app always tells users to confirm the steps on each site.
 - **Human in the loop.** Erasure requests are drafts. The tool never reads your mailbox, and you click any confirmation links yourself. It does not solve CAPTCHAs.
 
 ## Run it (Google Colab only)
@@ -62,7 +62,7 @@ Some sites block cloud IP addresses, so results are a floor, not a complete list
 - **Downloaded reports.** Report files contain your personal data. Keep them private and don't upload them anywhere.
 
 ## Add playbooks
-Edit `src/privacy_agent/data/playbooks.json`. For each service, visit its opt-out or deletion page yourself, then record `opt_out_url`, `steps_summary`, whether email confirmation is needed, `verified: true` and `last_verified`. Unverified entries stay labelled.
+Edit `src/privacy_agent/data/playbooks.json`. For each service, visit its opt-out or deletion page yourself, then record `opt_out_url`, `steps_summary`, whether email confirmation is needed, `source_url` (required), `verified: true` and `last_verified`. The `verified` and `last_verified` fields stay in playbooks.json for internal tracking and are not shown to users; the app always tells users to confirm the steps on each site.
 
 ## Limitations
 - Lookups depend on third-party sites. Some block cloud IPs or rate-limit; results are a floor, not a complete list.

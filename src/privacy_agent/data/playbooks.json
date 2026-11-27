@@ -11,7 +11,8 @@
     "requires_email_confirmation": true,
     "verified": false,
     "last_verified": null,
-    "notes": "SEED ENTRY: confirm. ADD YOUR OWN lookup_service entries here (the email-OSINT-style sites you researched) with source_url and last_verified."
+    "notes": "Route taken from HIBP's own help article (see source_url). The steps were NOT tested.",
+    "source_url": "https://support.haveibeenpwned.com/hc/en-au/articles/13194193708175-How-do-I-remove-my-email-address-and-delete-my-data"
   },
   {
     "domain": "emailosint.org",

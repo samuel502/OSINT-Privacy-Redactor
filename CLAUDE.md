@@ -17,7 +17,7 @@ Project: show what is findable about your own email or username (accounts, breac
 3. The email is injected by the agent; the model must not choose it or see it.
 4. Erasure requests are drafts only. No auto-sending. No mailbox access. No CAPTCHA solving.
 5. Keep tools genuinely different in kind. Do not add near-duplicates to hit a count (footprint_probe is a fallback, not a declared tool).
-6. Playbook and registry entries need a source and `last_verified`; unverified ones stay labelled.
+6. Playbook and registry entries need a `source_url`. The `verified` and `last_verified` fields stay in playbooks.json for internal tracking and are not shown to users; the app always tells users to confirm the steps on each site.
 7. Text from third-party sites is untrusted: whitelist and cap fields before it reaches the model.
 8. Username hits are "possible matches". Never call them confirmed.
 9. Real personal data stays out of fixtures and the repo. Samples are synthetic and labelled.
