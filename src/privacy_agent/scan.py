@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .merge import merge_findings, routes_by_domain
-from .schema import md_escape, md_fence, md_safe, result, validate_email
+from .schema import md_escape, md_fence, md_safe, plural, result, validate_email
 from .tools import dispatch
 from .tools.userscan import TIMEOUT_S, new_progress, validate_username
 
@@ -101,10 +101,10 @@ def status_text(r: dict) -> str:
     """One line for the trace. A timeout says so, with counts; never reads as 'nothing found'."""
     d = r.get("data") or {}
     if d.get("timed_out"):
-        return (f"timed out after {d['seconds']}s ({d['checked']} sites checked, {d['skipped']} skipped, "
+        return (f"timed out after {d['seconds']}s ({plural(d['checked'], 'site')} checked, {d['skipped']} skipped, "
                 f"{d['errors']} errored; the rest NOT checked)")
     if r.get("status") == "ok" and "checked" in d:
-        return (f"done ({d['checked']} sites checked, {d.get('hit_count', 0)} found, "
+        return (f"done ({plural(d['checked'], 'site')} checked, {d.get('hit_count', 0)} found, "
                 f"{d.get('skipped', 0)} skipped, {d.get('errors', 0)} errored)")
     return r.get("status", "error")
 
@@ -147,7 +147,7 @@ def _timed(dispatch_fn, name: str, args: dict, ctx: dict, label: str, budget_s: 
                               name, error=f"Timed out after {int(budget_s)}s and was stopped; the rest NOT checked.")
             if worker.is_alive():
                 seen = sum(progress.values())
-                what = (f"{progress['found'] + progress['absent']} sites answered so far ({progress['found']} found, "
+                what = (f"{plural(progress['found'] + progress['absent'], 'site')} answered so far ({progress['found']} found, "
                         f"{progress['skipped']} skipped, {progress['errors']} errored)" if seen
                         else "starting up (loading the site checks takes about 15 seconds)")
                 yield {"type": "progress", "text": f"{label}: {what}, {int(elapsed)}s of at most {int(budget_s)}s"}
@@ -249,6 +249,23 @@ def breach_cut(merged: dict) -> str:
     return f"showing the first {listed} of {n}" if 0 < listed < n else ""
 
 
+def _n(n: int, word: str, many: str | None = None) -> str:
+    """The noun alone, singular when n is 1."""
+    return plural(n, word, many).split(" ", 1)[1]
+
+
+def duplicates_line(s: dict) -> str:
+    """Explains why confirmed cards can be fewer than the email scan's 'N found' in the trace."""
+    dup = s.get("email_duplicates", 0)
+    if not dup:
+        return ""
+    hits = s.get("email_hits", 0)
+    return (f"The email scan found {plural(hits, 'site')}; {dup} of them "
+            f"{'was' if dup == 1 else 'were'} the same service as another hit and "
+            f"{'is' if dup == 1 else 'are'} shown on that card, so the email scan gives "
+            f"{plural(hits - dup, 'account')}.")
+
+
 def render_exposure(merged: dict, mode: str = "both") -> str:
     s = merged["summary"]
     poss, nb = possible_count(s), breach_total(s)
@@ -257,6 +274,8 @@ def render_exposure(merged: dict, mode: str = "both") -> str:
            f"Confirmed accounts: **{s['confirmed']}**. "
            f"Possible matches: **{USER_NOT_RUN if poss is None else poss}**. "
            f"Breaches: **{BREACH_NOT_RUN if nb is None else nb}**."]
+    if dup := duplicates_line(s):
+        out += ["", dup]
     if s["checks_failed"]:
         out += ["", "**Some checks did not run:** " + ", ".join(s["checks_failed"]) +
                 ". See the list at the bottom. This is not the same as 'nothing found'."]
@@ -454,9 +473,12 @@ def render_cards_html(merged: dict, sample: bool = False) -> str:
                    'No lookup service and no LLM was contacted.</div>')
     source = "Synthetic sample data." if sample else "Live lookups (user-scanner, XposedOrNot), run just now."
     out.append(f'<h3>What was found</h3><p class="sub">{source} '
-               f'<b>{s["confirmed"]}</b> confirmed accounts, ' +
-               (f"possible matches: <b>{USER_NOT_RUN}</b>, " if poss is None else f"<b>{poss}</b> possible matches, ") +
-               (f"breaches: <b>{BREACH_NOT_RUN}</b>.</p>" if nb is None else f"<b>{nb}</b> breaches.</p>"))
+               f'<b>{s["confirmed"]}</b> confirmed {_n(s["confirmed"], "account")}, ' +
+               (f"possible matches: <b>{USER_NOT_RUN}</b>, " if poss is None
+                else f"<b>{poss}</b> possible {_n(poss, 'match', 'matches')}, ") +
+               (f"breaches: <b>{BREACH_NOT_RUN}</b>.</p>" if nb is None else f"<b>{nb}</b> {_n(nb, 'breach', 'breaches')}.</p>"))
+    if dup := duplicates_line(s):
+        out.append(f'<p class="sub">{_e(dup, 300)}</p>')
     if merged.get("fallback_notice"):
         out.append(f'<div class="warn">{_e(merged["fallback_notice"], 200)}</div>')
     if s["checks_failed"]:
@@ -790,7 +812,7 @@ def agent_extras(events: list, entries: list) -> str:
         total = total if isinstance(total, int) and total >= listed else listed
         made = len({d["platform"].lower() for d in drafts})
         if total:
-            out.append(f"\n\nDrafts were made for {min(made, total)} of {total} breached services.")
+            out.append(f"\n\nDrafts were made for {min(made, total)} of {plural(total, 'breached service')}.")
     if drafts:
         out.append("\n\n**Drafts the agent produced** (nothing was sent; you send them yourself):")
         for d in drafts:

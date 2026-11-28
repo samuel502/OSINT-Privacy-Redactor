@@ -43,7 +43,11 @@ def key_line(key: str | None) -> str:
 
 
 def show_fields(mode):
-    return gr.update(visible=mode in ("email", "both")), gr.update(visible=mode in ("username", "both"))
+    """Email box, username box, and the pivot checkbox (it searches usernames found for the email,
+    so it only applies when an email is being scanned)."""
+    has_email = mode in ("email", "both")
+    return (gr.update(visible=has_email), gr.update(visible=mode in ("username", "both")),
+            gr.update(visible=has_email))
 
 
 def build_demo(groq_key: str | None = None) -> gr.Blocks:
@@ -97,7 +101,7 @@ def build_demo(groq_key: str | None = None) -> gr.Blocks:
             with gr.Tab("Download"):
                 files = gr.Files(label="report.md / report.json")
         outs = [trace, report, checklist, drafts, files]
-        mode.change(show_fields, mode, [email, username])
+        mode.change(show_fields, mode, [email, username, pivot])
         run_plain.click(ui_scan, [mode, email, username, pivot], outs)
         show_sample.click(ui_sample, None, outs)
         run_agent_btn.click(audit_agent, [email, full_name], outs)

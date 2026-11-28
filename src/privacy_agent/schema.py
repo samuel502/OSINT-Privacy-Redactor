@@ -15,6 +15,15 @@ def validate_email(email: str) -> str:
     return email
 
 
+def plural(n: int, word: str, many: str | None = None) -> str:
+    """'1 site', '2 sites'. `many` for irregular plurals ('1 breach', '2 breaches')."""
+    return f"{n} {word if n == 1 else (many or word + 's')}"
+
+
+def was(n: int) -> str:
+    return "was" if n == 1 else "were"
+
+
 # ---------------------------------------------------------------- output safety
 # Model text and third-party text are rendered as Markdown (Gradio) or printed to a terminal.
 

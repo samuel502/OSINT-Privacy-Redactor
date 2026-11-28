@@ -15,6 +15,7 @@ ALLOWED_TOOLS = {d["name"] for d in DECLARATIONS}
 MAX_CALLS_PER_TURN = 6
 MAX_USERNAME_SCANS = 2
 MAX_DRAFTS = 8
+MODEL_MAX_HITS = 60  # hits per scan in the model's copy only (token budget); tool results keep every hit
 _DOMAIN_RE = re.compile(r"(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+/?")
 
 
@@ -70,11 +71,14 @@ def model_view(name: str, obs: dict) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("hits"), list):
         return obs
     hits = []
-    for h in data["hits"]:
+    for h in data["hits"][:MODEL_MAX_HITS]:
         if isinstance(h, dict):
             h = {k: v for k, v in h.items() if k != "avatar" and not (name == "username_scan" and k == "details")}
         hits.append(h)
-    return {**obs, "data": {**data, "hits": hits}}
+    out = {**data, "hits": hits}
+    if len(data["hits"]) > MODEL_MAX_HITS:  # the report still has all of them; hit_count stays the real total
+        out["hits_shown"] = f"first {MODEL_MAX_HITS} of {len(data['hits'])}"
+    return {**obs, "data": out}
 
 
 def wrap_untrusted(name: str, obs: dict, nonce: str, max_chars: int | None = None) -> str:
@@ -125,7 +129,8 @@ You choose which tools to call; you do not know the email address and never need
 - Start by discovering exposure with email_scan and breach_lookup (neither takes arguments).
 - If email_scan details show a real-looking username, you may run username_scan on it. Treat every username hit as a POSSIBLE match, never as confirmed.
 - Call search_playbooks ONCE with queries=[...] to find opt-out routes. It covers OSINT lookup sites (emailosint.org, fingerprint.to, epieos.com and similar) and any confirmed account domains you want to check.
-- Use draft_erasure_request ONLY for a service that appeared in a breach. Never draft requests for the accounts email_scan found.
+- Use draft_erasure_request ONLY for a service that appeared in a breach. Never draft requests for accounts email_scan found that were not in a breach.
+- When the FACTS note lists "breached services that also match a confirmed account", call draft_erasure_request for EACH service on that list, up to 8 in total, using the domain shown next to it as platform_domain.
 - Do not call the same tool with the same arguments twice. Stop calling tools once you have enough.
 
 Rules:
@@ -147,9 +152,35 @@ Final answer: plain language, under 200 words, no tables, no code blocks. Three 
    - If you called draft_erasure_request for a breached service, say which service. The app prints every draft under your answer; the user sends them themselves. Draft for up to 8 breached services, choosing first those that also appear among the confirmed accounts.
    - For a site whose route is a written email, say its card in the "Opt-out checklist" tab has a copy-paste draft. Do not say "the draft below" for it.
    - Re-run later (without a VPN) for the sites that errored.
-   Never tell the user to send requests to, delete, or close the accounts email_scan found, and never mention a draft you did not produce.
+   Never tell the user to delete or close the accounts email_scan found, never tell them to send requests to accounts that were not in a breach, and never mention a draft you did not produce.
+   Never tell the user to generate, request or ask for more drafts themselves: the app has no way to make more drafts after your answer.
 3. Could not check: one line with the counts of errors and skipped sites.
 Do NOT list every account; the app already shows them as cards."""
+
+
+def _breach_key(name: str) -> str:
+    """'Canva', 'canva.com', 'www.Canva.com' -> 'canva'."""
+    n = re.sub(r"^(https?://)?(www\.)?", "", str(name).strip().lower())
+    return _squash(n.split(".")[0] if _DOMAIN_RE.fullmatch(n) else n)
+
+
+def breached_confirmed(merged: dict) -> list:
+    """(breach name, domain) for each breached service that is also a confirmed account, in breach order.
+    Exact name match after normalising (no substring guesses); the domain is '' when the site gave none."""
+    keys: dict = {}
+    for a in merged["accounts"]:
+        if a["label"] != "confirmed":
+            continue
+        dom = "" if a["domain"].startswith("name:") else a["domain"]
+        for k in (_squash(a["site"]), _squash(dom.split(".")[0]) if dom else ""):
+            if len(k) >= 3:
+                keys.setdefault(k, dom)
+    out = []
+    for b in merged["breaches"]:
+        k = _breach_key(b)
+        if k in keys and all(b != n for n, _ in out):
+            out.append((b, keys[k]))
+    return out
 
 
 def facts_note(cache: dict) -> str:
@@ -176,6 +207,11 @@ def facts_note(cache: dict) -> str:
             parts.append(f"breaches: {s['breaches']} total: " + ", ".join(listed) + cut)
         else:
             parts.append("breaches: none")
+    if both := breached_confirmed(m):
+        shown = both[:MAX_DRAFTS]
+        more = f" (first {len(shown)} of {len(both)})" if len(both) > len(shown) else ""
+        parts.append("breached services that also match a confirmed account" + more + ": " +
+                     ", ".join(f"{name} ({dom})" if dom else name for name, dom in shown))
     if s["checks_failed"]:
         parts.append("checks that did NOT run: " + ", ".join(s["checks_failed"]))
     return ("FACTS from the tools so far (computed in code, quote exactly): " + "; ".join(parts) + ".") if parts else ""

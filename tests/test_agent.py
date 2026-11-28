@@ -252,3 +252,68 @@ def test_search_playbooks_reaches_the_model_without_verified_fields():
     batch = obs[0]["data"]["results"]
     assert all("verified" in m and "last_verified" in m for ms in batch.values() for m in ms)
     assert all("verified" in m for m in obs[1]["data"]["matches"])
+
+
+def _esc(*sites):
+    hits = [{"site": s, "category": "c", "url": f"https://www.{s.lower()}.com/login", "label": "registered",
+             "source": "user-scanner"} for s in sites]
+    return result("ok", {"hits": hits, "hit_count": len(hits), "checked": 10, "absent": 10 - len(hits),
+                         "errors": 0, "skipped": 0}, "user-scanner")
+
+
+def test_facts_note_lists_breached_services_that_are_also_confirmed_accounts():
+    from privacy_agent.agent import facts_note
+    cache = {("email_scan", "{}"): _esc("Canva", "Spotify", "Duolingo"),
+             ("breach_lookup", "{}"): result("ok", {"breach_count": 3,
+                                                    "breaches": ["Canva", "Adobe", "duolingo.com"]}, "x")}
+    f = facts_note(cache)
+    assert "breached services that also match a confirmed account: Canva (canva.com), duolingo.com (duolingo.com)" in f
+    assert "Adobe (" not in f and "Spotify (" not in f
+    no_overlap = {("email_scan", "{}"): _esc("Spotify"),
+                  ("breach_lookup", "{}"): result("ok", {"breaches": ["Adobe"]}, "x")}
+    assert "also match a confirmed account" not in facts_note(no_overlap)
+
+
+def test_facts_overlap_list_is_capped_at_max_drafts():
+    from privacy_agent.agent import MAX_DRAFTS, facts_note
+    names = [f"Svc{i}" for i in range(MAX_DRAFTS + 3)]
+    cache = {("email_scan", "{}"): _esc(*names),
+             ("breach_lookup", "{}"): result("ok", {"breaches": names}, "x")}
+    f = facts_note(cache)
+    assert f"(first {MAX_DRAFTS} of {MAX_DRAFTS + 3})" in f
+    assert f"Svc{MAX_DRAFTS - 1} (" in f and f"Svc{MAX_DRAFTS} (" not in f
+
+
+def test_overlap_domains_pass_the_draft_rule():
+    """Each domain the FACTS note offers is one blocked_reason accepts."""
+    from privacy_agent.agent import blocked_reason, breached_confirmed
+    from privacy_agent.merge import merge_findings
+    br = result("ok", {"breaches": ["Canva"]}, "x")
+    pairs = breached_confirmed(merge_findings(email_scan=_esc("Canva"), breach=br))
+    assert pairs == [("Canva", "canva.com")]
+    call = ToolCall("draft_erasure_request", {"platform_domain": pairs[0][1]})
+    assert blocked_reason(call, {("breach_lookup", "{}"): br}, {}) is None
+
+
+def test_system_prompt_drafts_every_overlap_service_up_to_eight():
+    from privacy_agent.agent import MAX_DRAFTS, SYSTEM_PROMPT
+    assert MAX_DRAFTS == 8
+    assert 'lists "breached services that also match a confirmed account"' in SYSTEM_PROMPT
+    assert "call draft_erasure_request for EACH service on that list, up to 8" in SYSTEM_PROMPT
+
+
+def test_system_prompt_forbids_telling_the_user_to_request_more_drafts():
+    from privacy_agent.agent import SYSTEM_PROMPT
+    assert "Never tell the user to generate, request or ask for more drafts themselves" in SYSTEM_PROMPT
+    assert "the app has no way to make more drafts" in SYSTEM_PROMPT
+
+
+def test_model_sees_at_most_model_max_hits_but_counts_stay_real():
+    from privacy_agent.agent import MODEL_MAX_HITS, model_view
+    hits = [{"site": f"S{i}", "url": f"https://s{i}.example", "avatar": "https://a"} for i in range(MODEL_MAX_HITS + 28)]
+    obs = result("ok", {"hits": hits, "hit_count": len(hits)}, "user-scanner")
+    v = model_view("email_scan", obs)
+    assert len(v["data"]["hits"]) == MODEL_MAX_HITS and v["data"]["hit_count"] == MODEL_MAX_HITS + 28
+    assert v["data"]["hits_shown"] == f"first {MODEL_MAX_HITS} of {MODEL_MAX_HITS + 28}"
+    assert len(obs["data"]["hits"]) == MODEL_MAX_HITS + 28  # the tool result itself is not cut
+    assert "hits_shown" not in model_view("email_scan", result("ok", {"hits": hits[:3]}, "x"))["data"]

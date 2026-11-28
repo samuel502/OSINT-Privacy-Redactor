@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from .schema import plural, was
+
 # Sites that changed domain or have several. Extend as the registry grows.
 DOMAIN_ALIASES = {"twitter.com": "x.com", "mobile.twitter.com": "x.com", "office365.com": "office.com"}
 
@@ -108,6 +110,7 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
     ok: list = []
     notes: list = []
     fallback_notice = None
+    email_hits = email_duplicates = 0
     if email_scan is not None and email_scan.get("fallback"):  # shown even if the fallback failed too
         from .tools import FALLBACK_NOTICE
         fallback_notice = FALLBACK_NOTICE
@@ -115,28 +118,35 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
     if email_scan is not None and not _failed(email_scan, CHECK_NAMES["email_scan"], failed, notes):
         ok.append(CHECK_NAMES["email_scan"])
         data = email_scan.get("data") or {}
+        email_keys: set = set()
         for h in data.get("hits", []):
-            _add(accounts, domain_key(h.get("site", ""), h.get("url", "")), h.get("site", ""),
+            key = domain_key(h.get("site", ""), h.get("url", ""))
+            if key in email_keys:  # same service under another site name (e.g. two modules for one domain)
+                email_duplicates += 1
+            email_keys.add(key)
+            email_hits += 1
+            _add(accounts, key, h.get("site", ""),
                  h.get("url", ""), "email_registered", h.get("source", "email_scan"), h.get("details"),
                  h.get("category", ""), h.get("avatar", ""))
         for d in data.get("confirmed_accounts", []):  # holehe fallback shape
             _add(accounts, domain_key(d, d), d, "", "email_registered", email_scan.get("source", ""), None)
         not_checked["email_errors"] = list(data.get("error_sites", []))
         not_checked["email_skipped"] = list(data.get("skipped_sites", []))
-        if data.get("errors"):
-            notes.append(f"{data['errors']} sites errored or were blocked during the email scan and were not checked.")
+        if n := data.get("errors"):
+            notes.append(f"{plural(n, 'site')} errored or {was(n)} blocked during the email scan "
+                         f"and {was(n)} not checked.")
         # holehe fallback shape: lists of domains instead of counts. Both are NOT checked (rule 2).
         fb_err = [d for d in data.get("errored", []) if d]
         fb_lim = [d for d in data.get("rate_limited_or_unchecked", []) if d]
         not_checked["email_errors"] += [d for d in fb_err + fb_lim if d not in not_checked["email_errors"]]
-        if fb_err:
-            notes.append(f"{len(fb_err)} sites errored during the fallback email check and were not checked.")
-        if fb_lim:
-            notes.append(f"{len(fb_lim)} sites rate-limited or did not answer the fallback email check "
-                         "and were not checked.")
-        if data.get("skipped"):
-            notes.append(f"{data['skipped']} sites were skipped in the email scan because checking them can "
-                         "trigger a password-reset email to the owner.")
+        if n := len(fb_err):
+            notes.append(f"{plural(n, 'site')} errored during the fallback email check and {was(n)} not checked.")
+        if n := len(fb_lim):
+            notes.append(f"{plural(n, 'site')} rate-limited or did not answer the fallback email check "
+                         f"and {was(n)} not checked.")
+        if n := data.get("skipped"):
+            notes.append(f"{plural(n, 'site')} {was(n)} skipped in the email scan because checking "
+                         f"{'it' if n == 1 else 'them'} can trigger a password-reset email to the owner.")
 
     for i, us in enumerate(username_scans or []):
         label = CHECK_NAMES["username_scans"]
@@ -152,8 +162,9 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
             acc = accounts[domain_key(h.get("site", ""), h.get("url", ""))]
             if h.get("url") and not acc.get("profile_url"):
                 acc["profile_url"] = h["url"]
-        if data.get("errors"):
-            notes.append(f"{data['errors']} sites errored or were blocked during a username search and were not checked.")
+        if n := data.get("errors"):
+            notes.append(f"{plural(n, 'site')} errored or {was(n)} blocked during a username search "
+                         f"and {was(n)} not checked.")
 
     if profiles is not None and not _failed(profiles, CHECK_NAMES["profiles"], failed, notes):
         ok.append(CHECK_NAMES["profiles"])
@@ -203,5 +214,10 @@ def merge_findings(email_scan: dict | None = None, username_scans: list | None =
             "checks_ok": ok,
             "checks_failed": failed,
             "with_removal_route": sum(a["removal"]["status"] != "no_route_known" for a in out),
+            # Hits the email scan returned, and how many of them were the same service as an earlier hit
+            # (one card each). The trace's "N found" is email_hits; confirmed cards from the email scan
+            # are email_hits - email_duplicates.
+            "email_hits": email_hits,
+            "email_duplicates": email_duplicates,
         },
     }

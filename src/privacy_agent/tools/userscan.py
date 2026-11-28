@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 
-from ..schema import result, validate_email
+from ..schema import plural, result, validate_email, was
 
 SOURCE = "user-scanner"
 TIMEOUT_S = int(os.environ.get("USER_SCANNER_TIMEOUT", "120"))
@@ -44,7 +44,8 @@ ABSENT = {"not registered", "not found", "available"}
 KEEP_EXTRA = ("name", "username", "joined", "created", "followers", "following", "location",
               "last_profile_update", "last_active", "last_seen", "has_public_page")
 MAX_VALUE = 80
-MAX_HITS = 60
+# Every hit is kept in the tool result, so the report shows all of them and matches hit_count.
+# Only the copy sent to the model is capped (agent.MODEL_MAX_HITS), for its token budget.
 
 
 def validate_username(username: str) -> str:
@@ -104,7 +105,7 @@ def parse_rows(rows: list[dict], kind: str) -> dict:
     for h in hits:
         h["label"] = label
         h["source"] = SOURCE
-    return {"hits": hits[:MAX_HITS], "hit_count": len(hits), **counts, **not_checked}
+    return {"hits": hits, "hit_count": len(hits), **counts, **not_checked}
 
 
 def _why(returncode, tail: list, value: str) -> str:
@@ -236,7 +237,7 @@ def timeout_result(t: ScanTimeout) -> dict:
     data = {"timed_out": True, "seconds": t.seconds, "checked": answered, "found": p["found"],
             "errors": p["errors"], "skipped": p["skipped"]}
     return result("error", data, SOURCE,
-                  error=f"{head}: {answered} sites answered ({p['found']} found), {p['skipped']} skipped, "
+                  error=f"{head}: {plural(answered, 'site')} answered ({p['found']} found), {p['skipped']} skipped, "
                         f"{p['errors']} errored; every other site was NOT checked.")
 
 
@@ -256,10 +257,11 @@ def _scan(flag: str, value: str, kind: str, include_loud: bool, timeout: float |
         return result("error", data, SOURCE,
                       error="No site gave a usable answer (blocked, offline or rate limited).")
     notes = []
-    if data["errors"]:
-        notes.append(f"{data['errors']} sites errored or were blocked and are NOT counted as 'not found'.")
-    if data["skipped"]:
-        notes.append(f"{data['skipped']} sites skipped because checking them can trigger a "
+    if n := data["errors"]:
+        notes.append(f"{plural(n, 'site')} errored or {was(n)} blocked and {'is' if n == 1 else 'are'} "
+                     "NOT counted as 'not found'.")
+    if n := data["skipped"]:
+        notes.append(f"{plural(n, 'site')} skipped because checking {'it' if n == 1 else 'them'} can trigger a "
                      "password-reset email to the target.")
     if kind == "username":
         notes.append("Username matches are possible matches only: the handle may belong to someone else.")

@@ -275,7 +275,7 @@ def test_ui_agent_bad_email_and_backend_error_are_shown_not_raised():
 def test_prompt_forbids_invented_links_and_account_deletion():
     from privacy_agent.agent import SYSTEM_PROMPT
     assert "ONLY if it is in a tool result" in SYSTEM_PROMPT
-    assert "Do not tell the user to delete" in SYSTEM_PROMPT and "Never draft requests for the accounts" in SYSTEM_PROMPT and "under 200 words" in SYSTEM_PROMPT
+    assert "Do not tell the user to delete" in SYSTEM_PROMPT and "Never draft requests for accounts email_scan found that were not in a breach" in SYSTEM_PROMPT and "under 200 words" in SYSTEM_PROMPT
 
 
 def test_strip_unapproved_links_keeps_registry_links_and_removes_the_rest():
@@ -768,7 +768,7 @@ def test_gradio_report_lists_errored_and_skipped_sites_as_not_checked():
     for out in (html, md):
         assert "Could not check" in out
         assert "2 sites errored or were blocked during the email scan and were not checked." in out
-        assert "1 sites were skipped in the email scan" in out
+        assert "1 site was skipped in the email scan because checking it" in out
     assert "BlockedA" in html and "BlockedB" in html and "LoudSite" in html
     assert "Sites that errored or blocked the check (2)" in html
     assert "Sites skipped to avoid sending a password-reset email (1)" in html
@@ -786,10 +786,107 @@ def test_holehe_fallback_errored_and_rate_limited_sites_are_not_checked():
     html, md = render_cards_html(merged), render_exposure(merged)
     for out in (html, md):
         assert "2 sites errored during the fallback email check and were not checked." in out
-        assert "1 sites rate-limited or did not answer the fallback email check and were not checked." in out
+        assert "1 site rate-limited or did not answer the fallback email check and was not checked." in out
     assert "Sites that errored or blocked the check (3)" in html
     assert all(d in html for d in ("a.example", "b.example", "c.example"))
     assert merged["summary"]["confirmed"] == 1  # the confirmed account is still shown
     clean = merge_findings(email_scan=result("ok", {"confirmed_accounts": [], "errored": [],
                                                     "rate_limited_or_unchecked": []}, "holehe"))
     assert clean["could_not_check"] == [] and clean["not_checked"]["email_errors"] == []
+
+
+# ---------------------------------------------------------------- pivot checkbox, counts, singular wording
+
+@pytest.mark.parametrize("mode,email_vis,user_vis,pivot_vis", [
+    ("email", True, False, True), ("both", True, True, True), ("username", False, True, False)])
+def test_pivot_checkbox_shown_only_when_an_email_is_scanned(mode, email_vis, user_vis, pivot_vis):
+    from app import show_fields
+    e, u, p = show_fields(mode)
+    assert (e["visible"], u["visible"], p["visible"]) == (email_vis, user_vis, pivot_vis)
+
+
+def test_pivot_checkbox_is_wired_to_the_mode_radio():
+    import app
+    demo = app.build_demo()
+    pivot = next(b for b in demo.blocks.values() if str(getattr(b, "label", "")).startswith("Also search the usernames"))
+    outputs = [o for dep in demo.config["dependencies"] for o in dep["outputs"]]
+    assert pivot._id in outputs
+
+
+def _many_email_hits(n, dup_every=0):
+    """n synthetic email hits; every dup_every-th one reuses the previous hit's domain."""
+    hits = []
+    for i in range(n):
+        dom = f"site{i - 1}.example" if dup_every and i and i % dup_every == 0 else f"site{i}.example"
+        hits.append({"site": f"Site{i}", "category": "x", "url": f"https://{dom}/login",
+                     "label": "registered", "source": "user-scanner"})
+    return result("ok", {"hits": hits, "hit_count": n, "checked": 124, "absent": 124 - n,
+                         "errors": 0, "skipped": 0}, "user-scanner")
+
+
+def test_trace_found_count_equals_report_confirmed_when_there_are_more_than_60_hits():
+    """Regression: 88 hits in the trace but 60 cards, because parse_rows kept only the first 60 hits."""
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import render_cards_html, status_text
+    from privacy_agent.tools.userscan import parse_rows
+    rows = [{"site_name": f"Site{i}", "category": "x", "url": f"https://site{i}.example/login", "status": "Registered"}
+            for i in range(88)] + [{"site_name": f"Gone{i}", "status": "Not Registered"} for i in range(36)]
+    data = parse_rows(rows, "email")
+    assert len(data["hits"]) == data["hit_count"] == 88
+    res = result("ok", data, "user-scanner")
+    assert "124 sites checked, 88 found" in status_text(res)
+    merged = merge_findings(email_scan=res)
+    assert merged["summary"]["confirmed"] == 88
+    assert "<b>88</b> confirmed accounts" in render_cards_html(merged)
+
+
+def test_report_explains_when_two_hits_are_the_same_service():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import duplicates_line, render_cards_html, render_exposure
+    merged = merge_findings(email_scan=_many_email_hits(10, dup_every=5))  # hit 5 reuses site4's domain
+    s = merged["summary"]
+    assert (s["email_hits"], s["email_duplicates"], s["confirmed"]) == (10, 1, 9)
+    line = duplicates_line(s)
+    assert "found 10 sites; 1 of them was the same service" in line and "gives 9 accounts" in line
+    assert line in render_exposure(merged) and "same service as another hit" in render_cards_html(merged)
+    assert duplicates_line(merge_findings(email_scan=_many_email_hits(3))["summary"]) == ""
+
+
+def test_singular_wording_when_a_count_is_one():
+    from privacy_agent.merge import merge_findings
+    from privacy_agent.scan import render_cards_html, render_exposure, status_text
+    d = {"hits": [{"site": "A", "url": "https://a.example", "label": "registered", "source": "s"}],
+         "hit_count": 1, "checked": 1, "absent": 0, "errors": 1, "skipped": 1,
+         "error_sites": ["B"], "skipped_sites": ["C"]}
+    res = result("ok", d, "user-scanner")
+    assert "done (1 site checked, 1 found" in status_text(res)
+    merged = merge_findings(email_scan=res, breach=result("ok", {"breach_count": 1, "breaches": ["X"]}, "x"),
+                            username_scans=[result("ok", {"hits": [{"site": "U", "url": "https://u.example"}],
+                                                          "errors": 1}, "user-scanner")])
+    html, md = render_cards_html(merged), render_exposure(merged)
+    for out in (html, md):
+        assert "1 site errored or was blocked during the email scan and was not checked." in out
+        assert "1 site was skipped in the email scan because checking it" in out
+        assert "1 site errored or was blocked during a username search and was not checked." in out
+        assert "1 sites" not in out
+    assert "<b>1</b> confirmed account," in html and "<b>1</b> possible match," in html and "<b>1</b> breach." in html
+
+
+def test_userscan_notes_use_singular_for_one(monkeypatch):
+    from privacy_agent.tools import userscan
+    monkeypatch.setattr(userscan, "_installed", lambda: True)
+    monkeypatch.setattr(userscan, "_run", lambda *a, **k: [{"site_name": "A", "status": "Registered"},
+                                                           {"site_name": "B", "status": "Error"},
+                                                           {"site_name": "C", "status": "Skipped"}])
+    note = userscan.email_scan("someone@example.com")["note"]
+    assert "1 site errored or was blocked and is NOT counted" in note
+    assert "1 site skipped because checking it can" in note and "1 sites" not in note
+    t = userscan.timeout_result(userscan.ScanTimeout(5, {"found": 1, "absent": 0, "errors": 0, "skipped": 0}))
+    assert "1 site answered" in t["error"]
+
+
+def test_agent_summary_draft_count_is_singular_for_one_breach():
+    from privacy_agent.scan import agent_extras
+    events = [{"type": "observation", "name": "breach_lookup",
+               "result": result("ok", {"breach_count": 1, "breaches": ["X"]}, "x")}]
+    assert "Drafts were made for 0 of 1 breached service." in agent_extras(events, [])
