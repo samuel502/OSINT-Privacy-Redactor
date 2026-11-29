@@ -189,8 +189,8 @@ def breached_confirmed(merged: dict) -> list:
 FACTS_PREFIX = "FACTS from the tools so far"
 
 
-def facts_note(cache: dict) -> str:
-    """Numbers computed in code from the tool results so far. Given to the model so it does not misquote."""
+def _merge_cache(cache: dict) -> tuple:
+    """(tool results by name, merged findings) for the tool results so far."""
     from .merge import merge_findings
     obs, users = {}, []
     for (name, _), res in cache.items():
@@ -198,13 +198,39 @@ def facts_note(cache: dict) -> str:
             users.append(res)
         else:
             obs[name] = res
-    m = merge_findings(email_scan=obs.get("email_scan"), username_scans=users or None, breach=obs.get("breach_lookup"))
+    return obs, merge_findings(email_scan=obs.get("email_scan"), username_scans=users or None,
+                               breach=obs.get("breach_lookup"))
+
+
+def drafted_keys(results) -> set:
+    """Service keys ('canva') of every successful draft_erasure_request result."""
+    return {_breach_key(r["data"]["platform"]) for r in results
+            if isinstance(r, dict) and r.get("status") == "ok" and isinstance(r.get("data"), dict)
+            and r["data"].get("platform")}
+
+
+def undrafted_services(cache: dict, used: dict) -> list:
+    """(name, domain) from the FACTS breached-and-confirmed list that still have no successful draft,
+    capped at the drafts left in this run. Only services with a known domain: the model must not guess one."""
+    left = MAX_DRAFTS - used.get("draft_erasure_request", 0)
+    if left <= 0:
+        return []
+    done = drafted_keys(r for (n, _), r in cache.items() if n == "draft_erasure_request")
+    _, m = _merge_cache(cache)
+    todo = [(name, dom) for name, dom in breached_confirmed(m)[:MAX_DRAFTS]
+            if dom and _breach_key(name) not in done and _breach_key(dom) not in done]
+    return todo[:left]
+
+
+def facts_note(cache: dict) -> str:
+    """Numbers computed in code from the tool results so far. Given to the model so it does not misquote."""
+    obs, m = _merge_cache(cache)
     s, parts = m["summary"], []
     if "email accounts" in s["checks_ok"]:
         parts.append(f"confirmed accounts: {s['confirmed']}")
         d = (obs["email_scan"].get("data") or {})
         parts.append(f"email-scan sites not checked: {d.get('errors', 0)} errored, {d.get('skipped', 0)} skipped")
-    if users and "username search" in s["checks_ok"]:
+    if any(n == "username_scan" for n, _ in cache) and "username search" in s["checks_ok"]:
         parts.append(f"possible username matches: {s['possible']}")
     if "breaches" in s["checks_ok"]:
         if s["breaches"]:
@@ -230,6 +256,7 @@ def run_agent(email: str, backend, max_steps: int = 14,
     ctx = {"email": email, "full_name": full_name}
     cache: dict = {}
     used: dict = {}
+    nudged = False  # the missing-drafts reminder is sent at most once per run
     secrets = _secrets(ctx)
     nonce = _secrets_mod.token_hex(8)
     max_obs = getattr(backend, "MAX_OBS_CHARS", None)
@@ -252,6 +279,17 @@ def run_agent(email: str, backend, max_steps: int = 14,
             if not turn.calls:
                 if last and not turn.text:
                     break
+                todo = [] if nudged or step + 1 >= max_steps else undrafted_services(cache, used)
+                if todo:
+                    # One reminder per run, and only while a later step may still call tools.
+                    nudged = True
+                    if turn.text:
+                        yield {"type": "model", "step": step, "text": turn.text}
+                    backend.add_user_note(
+                        "Before answering: these breached services that also match a confirmed account have no "
+                        "draft yet: " + ", ".join(f"{n} ({d})" for n, d in todo) + ". Call draft_erasure_request "
+                        "for each, using the domain shown as platform_domain, then write the final answer.")
+                    continue
                 yield {"type": "final", "step": step, "text": turn.text or "(The model returned no answer.)",
                        **({"forced": True} if last else {})}
                 return

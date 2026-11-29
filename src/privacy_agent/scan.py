@@ -791,6 +791,34 @@ def claims_no_breaches(text: str) -> bool:
     return bool(_NO_BREACH_RE.search(text or ""))
 
 
+_SENTENCE_SPLIT_RE = __import__("re").compile(r"(?<=[.!?])\s+|\n+")
+_DRAFT_WORD_RE = __import__("re").compile(r"\bdraft", __import__("re").I)
+_NEGATION_RE = __import__("re").compile(r"\b(no|not|without|never)\b|n't\b", __import__("re").I)
+
+
+def unbacked_draft_claims(text: str, events: list, merged: dict) -> list:
+    """Services the model's text says got a draft but that have no successful draft_erasure_request result.
+    A claim is a sentence or line that mentions a draft and the service by name, without a negation
+    ("no draft was made for X" is not a claim). Candidates are the breaches and accounts from the tools."""
+    import re
+    from .agent import _breach_key, drafted_keys
+    done = drafted_keys(e["result"] for e in events
+                        if e.get("type") == "observation" and e.get("name") == "draft_erasure_request")
+    names = list(dict.fromkeys(list(merged.get("breaches") or []) +
+                               [a.get("site", "") for a in merged.get("accounts") or []]))
+    claims = [c for c in _SENTENCE_SPLIT_RE.split(text or "")
+              if _DRAFT_WORD_RE.search(c) and not _NEGATION_RE.search(c)]
+    out = []
+    for name in names:
+        key = _breach_key(name)
+        if len(key) < 3 or key in done:
+            continue
+        pat = re.compile(r"(?<![a-z0-9])" + re.escape(str(name).strip()) + r"(?![a-z0-9])", re.I)
+        if any(pat.search(c) for c in claims) and name not in out:
+            out.append(name)
+    return out
+
+
 def agent_extras(events: list, entries: list) -> str:
     """Parts of the summary that code writes, so they are complete: the breach result, checklist counts
     and every draft made."""
@@ -860,6 +888,11 @@ def ui_agent(email, backend, full_name=None, max_steps=14, dispatch_fn=dispatch,
     if final and claims_no_breaches(text) and (breach_observation(events) or {}).get("status") != "ok":
         note += ("> **Warning:** the agent says no breaches were found, but the breach check did not run. "
                  "There is no breach result for this email; do not read this as \"no breaches\".\n\n")
+    if final and (unbacked := unbacked_draft_claims(text, events, merged)):
+        note += ("> **Warning:** the agent's answer says a draft was made for "
+                 + ", ".join(md_escape(n) for n in unbacked)
+                 + ", but no draft was produced for " + ("it" if len(unbacked) == 1 else "them")
+                 + ". Only the drafts listed under the answer were made.\n\n")
     if removed:
         note += (f"> **Removed {len(removed)} link(s) or address(es)** the agent wrote that are not in the "
                  "opt-out registry, so they may be invented. Use the links on the Opt-out tab.\n\n")

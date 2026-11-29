@@ -890,3 +890,55 @@ def test_agent_summary_draft_count_is_singular_for_one_breach():
     events = [{"type": "observation", "name": "breach_lookup",
                "result": result("ok", {"breach_count": 1, "breaches": ["X"]}, "x")}]
     assert "Drafts were made for 0 of 1 breached service." in agent_extras(events, [])
+
+
+# ---- warning when the answer claims a draft that was not made ----
+
+def _draft_claim_run(final_text):
+    """SYNTHETIC: Canva and Adobe are breached, Canva is a confirmed account; only Canva gets a draft."""
+    from privacy_agent.llm import ModelTurn, ScriptedBackend, ToolCall
+    from privacy_agent.scan import ui_agent
+    from privacy_agent.tools.erasure import draft_erasure_request
+
+    def dispatch_fn(name, args, ctx):
+        if name == "email_scan":
+            hits = [{"site": "Canva", "category": "c", "url": "https://www.canva.com/login",
+                     "label": "registered", "source": "user-scanner"}]
+            return result("ok", {"hits": hits, "hit_count": 1, "checked": 5, "absent": 4,
+                                 "errors": 0, "skipped": 0}, "user-scanner")
+        if name == "breach_lookup":
+            return result("ok", {"breach_count": 2, "breaches": ["Canva", "Adobe"]}, "fake")
+        if name == "draft_erasure_request":
+            return draft_erasure_request(ctx["email"], args["platform_domain"])
+        return result("ok", {}, "fake")
+
+    backend = ScriptedBackend([
+        ModelTurn(calls=[ToolCall("email_scan"), ToolCall("breach_lookup")]),
+        ModelTurn(calls=[ToolCall("draft_erasure_request", {"platform_domain": "canva.com"})]),
+        ModelTurn(text=final_text),
+    ])
+    return list(ui_agent("a@example.com", backend, dispatch_fn=dispatch_fn, entries=[], routes={}))[-1][3]
+
+
+def test_ui_agent_warns_when_the_answer_claims_a_draft_that_was_not_made():
+    summary = _draft_claim_run("Two breaches. I drafted erasure requests for Canva and Adobe.")
+    assert summary.startswith("> **Warning:** the agent's answer says a draft was made for Adobe, "
+                              "but no draft was produced for it.")
+    assert summary.index("draft was made for Adobe") < summary.index("Two breaches")  # above the answer
+    assert "Canva, " not in summary.split("\n\n")[0]  # Canva really has a draft
+
+
+def test_ui_agent_no_draft_warning_for_true_or_negated_claims():
+    for text in ("I drafted an erasure request for Canva.",
+                 "A draft was made for Canva. No draft was made for Adobe.",
+                 "Adobe was in a breach. Canva has a draft below."):
+        assert "no draft was produced" not in _draft_claim_run(text), text
+
+
+def test_unbacked_draft_claims_counts_a_failed_draft_as_not_made():
+    from privacy_agent.scan import unbacked_draft_claims
+    events = [{"type": "observation", "name": "draft_erasure_request",
+               "result": result("error", source="template", error="failed")}]
+    merged = {"breaches": ["Canva"], "accounts": [{"site": "Spotify"}]}
+    assert unbacked_draft_claims("Drafts are ready for Canva and Spotify.", events, merged) == ["Canva", "Spotify"]
+    assert unbacked_draft_claims("Canva was breached.", events, merged) == []

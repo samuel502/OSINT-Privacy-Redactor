@@ -405,7 +405,7 @@ def test_each_request_carries_exactly_one_facts_note_the_latest():
         if name == "email_scan":
             return _esc("Canva", "Spotify")
         if name == "breach_lookup":
-            return result("ok", {"breach_count": 1, "breaches": ["Canva"]}, "fake")
+            return result("ok", {"breach_count": 1, "breaches": ["Adobe"]}, "fake")  # no overlap: no reminder
         return result("ok", {"matches": []}, "fake")
 
     client = _FakeGroq([
@@ -420,7 +420,83 @@ def test_each_request_carries_exactly_one_facts_note_the_latest():
                           if m["role"] == "user" and m["content"].startswith(FACTS_PREFIX)] for c in client.calls]
     assert [len(f) for f in facts_per_request] == [0, 1, 1, 1]
     assert "breaches" not in facts_per_request[1][0]  # round 1: email_scan only
-    assert "breaches: 1 total: Canva" in facts_per_request[2][0] == facts_per_request[3][0]
+    assert "breaches: 1 total: Adobe" in facts_per_request[2][0] == facts_per_request[3][0]
     # Tool results and the assistant turns that called them are all still there.
     last = client.calls[-1]["messages"]
     assert [m["tool_call_id"] for m in last if m["role"] == "tool"] == ["c1", "c2", "c3"]
+
+
+# ---- reminder when the model answers before drafting the breached-and-confirmed services ----
+
+def _overlap_dispatch(name, args, ctx):
+    """SYNTHETIC: Canva is breached and a confirmed account; Adobe is breached only; Spotify is an account only."""
+    from privacy_agent.tools.erasure import draft_erasure_request
+    if name == "email_scan":
+        return _esc("Canva", "Spotify")
+    if name == "breach_lookup":
+        return result("ok", {"breach_count": 2, "breaches": ["Canva", "Adobe"]}, "fake")
+    if name == "draft_erasure_request":
+        return draft_erasure_request(ctx["email"], args["platform_domain"], ctx.get("full_name"))
+    return result("ok", {}, "fake")
+
+
+REMINDER = "Before answering: these breached services"
+
+
+def test_early_answer_gets_one_reminder_to_draft_the_missing_services():
+    backend = ScriptedBackend([
+        ModelTurn(calls=[ToolCall("email_scan"), ToolCall("breach_lookup")]),
+        ModelTurn(text="Done, nothing to draft."),  # answers too early
+        ModelTurn(calls=[ToolCall("draft_erasure_request", {"platform_domain": "canva.com"})]),
+        ModelTurn(text="All done."),
+    ])
+    events = list(run_agent("me@example.com", backend, dispatch_fn=_overlap_dispatch))
+    reminders = [n for n in backend.notes if n.startswith(REMINDER)]
+    assert len(reminders) == 1 and "Canva (canva.com)" in reminders[0]
+    assert "Adobe" not in reminders[0] and "Spotify" not in reminders[0]  # not breached-and-confirmed
+    finals = [e for e in events if e["type"] == "final"]
+    assert finals == [{"type": "final", "step": 4, "text": "All done."}]
+    assert {"type": "model", "step": 2, "text": "Done, nothing to draft."} in events  # still in the trace
+    assert any(e["type"] == "observation" and e["name"] == "draft_erasure_request"
+               and e["result"]["status"] == "ok" for e in events)
+
+
+def test_reminder_is_sent_at_most_once_per_run():
+    backend = ScriptedBackend([
+        ModelTurn(calls=[ToolCall("email_scan"), ToolCall("breach_lookup")]),
+        ModelTurn(text="First answer."),
+        ModelTurn(text="Second answer, still no draft."),
+    ])
+    events = list(run_agent("me@example.com", backend, dispatch_fn=_overlap_dispatch))
+    assert sum(n.startswith(REMINDER) for n in backend.notes) == 1
+    assert events[-1] == {"type": "final", "step": 3, "text": "Second answer, still no draft."}
+
+
+def test_no_reminder_when_everything_is_drafted_or_no_step_is_left():
+    drafted = ScriptedBackend([
+        ModelTurn(calls=[ToolCall("email_scan"), ToolCall("breach_lookup")]),
+        ModelTurn(calls=[ToolCall("draft_erasure_request", {"platform_domain": "canva.com"})]),
+        ModelTurn(text="All done."),
+    ])
+    assert list(run_agent("me@example.com", drafted, dispatch_fn=_overlap_dispatch))[-1]["text"] == "All done."
+    assert not any(n.startswith(REMINDER) for n in drafted.notes)
+    # max_steps=3: the next step would be the forced last one, which cannot call tools.
+    late = ScriptedBackend([ModelTurn(calls=[ToolCall("email_scan"), ToolCall("breach_lookup")]),
+                            ModelTurn(text="Early.")])
+    events = list(run_agent("me@example.com", late, max_steps=3, dispatch_fn=_overlap_dispatch))
+    assert events[-1]["text"] == "Early." and not any(n.startswith(REMINDER) for n in late.notes)
+
+
+def test_undrafted_services_respects_the_draft_limit_and_failed_drafts():
+    from privacy_agent.agent import MAX_DRAFTS, undrafted_services
+    names = ["Canva", "Duolingo", "Svc3"]
+    cache = {("email_scan", "{}"): _esc(*names),
+             ("breach_lookup", "{}"): result("ok", {"breaches": names}, "x"),
+             ("draft_erasure_request", '{"platform_domain": "canva.com"}'):
+                 result("ok", {"platform": "canva.com", "subject": "s", "body": "b"}, "template"),
+             ("draft_erasure_request", '{"platform_domain": "duolingo.com"}'):
+                 result("error", source="template", error="failed")}
+    assert undrafted_services(cache, {"draft_erasure_request": 2}) == [("Duolingo", "duolingo.com"),
+                                                                       ("Svc3", "svc3.com")]  # failed one counts as not drafted
+    assert undrafted_services(cache, {"draft_erasure_request": MAX_DRAFTS - 1}) == [("Duolingo", "duolingo.com")]
+    assert undrafted_services(cache, {"draft_erasure_request": MAX_DRAFTS}) == []
