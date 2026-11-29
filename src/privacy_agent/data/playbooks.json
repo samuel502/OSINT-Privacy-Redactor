@@ -111,13 +111,13 @@
     "source_url": "https://inteltechniques.com/exposure.html"
   },
   {
-    "domain": "leakcheck.net",
+    "domain": "leakcheck.io",
     "name": "LeakCheck",
     "aliases": [
-      "leakcheck.io"
+      "leakcheck.net"
     ],
     "category": "lookup_service",
-    "opt_out_url": "https://leakcheck.net",
+    "opt_out_url": "https://leakcheck.io/",
     "steps_summary": "Create a free account, then email the exposed address with a written removal request and click the confirmation link.",
     "requires_email_confirmation": true,
     "needs_captcha": null,
