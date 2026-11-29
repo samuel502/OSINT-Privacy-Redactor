@@ -73,6 +73,7 @@ def test_format_event_truncates_long_observations():
 
 
 # ---- Groq backend, tested with a fake client (no network) ----
+import copy
 from types import SimpleNamespace as NS
 
 from privacy_agent.llm import GroqBackend, LLMError, make_backend
@@ -84,7 +85,7 @@ class _FakeGroq:
         self.chat = NS(completions=NS(create=self._create))
 
     def _create(self, **kw):
-        self.calls.append({"messages": list(kw["messages"]), "tools": kw["tools"]})
+        self.calls.append({"messages": copy.deepcopy(kw["messages"]), "tools": kw["tools"]})  # as sent then
         return NS(choices=[NS(message=self.out.pop(0))])
 
 
@@ -317,3 +318,109 @@ def test_model_sees_at_most_model_max_hits_but_counts_stay_real():
     assert v["data"]["hits_shown"] == f"first {MODEL_MAX_HITS} of {MODEL_MAX_HITS + 28}"
     assert len(obs["data"]["hits"]) == MODEL_MAX_HITS + 28  # the tool result itself is not cut
     assert "hits_shown" not in model_view("email_scan", result("ok", {"hits": hits[:3]}, "x"))["data"]
+
+
+# ---- request size stays under Groq's free-tier limit (8000 tokens, error 413) ----
+
+def test_full_run_keeps_every_groq_request_under_the_token_budget():
+    """Scripted run: email_scan, breach_lookup (215 breaches), search_playbooks, 8 drafts. SYNTHETIC data."""
+    import json as _json
+
+    from privacy_agent.llm import REQUEST_TOKEN_BUDGET, estimate_tokens
+    from privacy_agent.tools import dispatch as real_dispatch
+
+    sites = [f"Site{i}" for i in range(80)]
+    breaches = [f"Site{i}" for i in range(8)] + [f"SampleLeak{i}" for i in range(207)]
+    assert len(breaches) == 215
+
+    def dispatch_fn(name, args, ctx):
+        if name == "email_scan":
+            return _esc(*sites)
+        if name == "breach_lookup":  # the real tool lists at most 100 names
+            return result("ok", {"breach_count": 215, "breaches": breaches[:100]}, "fake",
+                          note="215 breaches; showing the first 100 of 215.")
+        return real_dispatch(name, args, ctx)  # search_playbooks and draft_erasure_request run for real
+
+    drafts = [_tc(f"d{i}", "draft_erasure_request", _json.dumps({"platform_domain": f"site{i}.com"}))
+              for i in range(8)]
+    client = _FakeGroq([
+        NS(content=None, tool_calls=[_tc("c1", "email_scan"), _tc("c2", "breach_lookup")]),
+        NS(content=None, tool_calls=[_tc("c3", "search_playbooks", _json.dumps(
+            {"queries": ["emailosint.org", "fingerprint.to", "epieos.com"] + [f"site{i}.com" for i in range(20)]}))]),
+        NS(content=None, tool_calls=drafts[:6]),
+        NS(content=None, tool_calls=drafts[6:]),
+        NS(content="All done.", tool_calls=None),
+    ])
+    events = list(run_agent("me@example.com", GroqBackend(client=client), dispatch_fn=dispatch_fn))
+    assert events[-1] == {"type": "final", "step": 5, "text": "All done."}
+    made = [e for e in events if e["type"] == "observation" and e["name"] == "draft_erasure_request"]
+    assert len(made) == 8 and all(e["result"]["status"] == "ok" and e["result"]["data"]["body"] for e in made)
+    assert len(client.calls) == 5
+    sizes = [estimate_tokens(c["messages"], c["tools"]) for c in client.calls]
+    print("estimated tokens per request:", sizes)
+    for call in client.calls:
+        assert estimate_tokens(call["messages"], call["tools"]) <= REQUEST_TOKEN_BUDGET
+    last = client.calls[-1]["messages"]
+    drafted = [m["content"] for m in last if m["role"] == "tool" and "tool=draft_erasure_request" in m["content"]]
+    assert len(drafted) == 8 and all('"drafted": true' in c and "subject" not in c for c in drafted)
+    assert any(m["role"] == "user" and m["content"].startswith("FACTS") and "215" in m["content"] for m in last)
+
+
+def test_shrink_history_shortens_oldest_tool_results_and_keeps_facts():
+    from privacy_agent.llm import estimate_tokens, shrink_history
+    facts = {"role": "user", "content": "FACTS from the tools so far: " + "x" * 3000}
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"},
+            {"role": "tool", "tool_call_id": "a", "content": "<untrusted-data id=1 tool=email_scan>\n" + "a" * 20000},
+            facts,
+            {"role": "tool", "tool_call_id": "b", "content": "<untrusted-data id=1 tool=breach_lookup>\n" + "b" * 4000}]
+    shrink_history(msgs, budget=2500)
+    assert msgs[2]["content"].startswith("[shortened]") and "email_scan" in msgs[2]["content"]
+    assert msgs[4]["content"].endswith("b" * 100)  # newest left alone once the request fits
+    assert msgs[3] is facts and facts["content"].endswith("x" * 3000)
+    assert msgs[2]["tool_call_id"] == "a" and estimate_tokens(msgs) <= 2500
+
+
+def test_groq_413_shows_a_plain_message():
+    from privacy_agent.llm import TOO_LARGE_MSG
+
+    class TooLarge(Exception):
+        status_code = 413
+
+    def create(**kw):
+        raise TooLarge("Error code: 413 - Request too large ... Limit 8000, Requested 8175")
+
+    b = GroqBackend(client=NS(chat=NS(completions=NS(create=create))))
+    events = list(run_agent("me@example.com", b))
+    assert events[-1] == {"type": "error", "text": TOO_LARGE_MSG}
+    assert "8175" not in events[-1]["text"]
+
+
+def test_each_request_carries_exactly_one_facts_note_the_latest():
+    """Several tool rounds: older FACTS notes are removed, so every request after a round has one."""
+    import json as _json
+
+    from privacy_agent.agent import FACTS_PREFIX
+
+    def dispatch_fn(name, args, ctx):
+        if name == "email_scan":
+            return _esc("Canva", "Spotify")
+        if name == "breach_lookup":
+            return result("ok", {"breach_count": 1, "breaches": ["Canva"]}, "fake")
+        return result("ok", {"matches": []}, "fake")
+
+    client = _FakeGroq([
+        NS(content=None, tool_calls=[_tc("c1", "email_scan")]),
+        NS(content=None, tool_calls=[_tc("c2", "breach_lookup")]),
+        NS(content=None, tool_calls=[_tc("c3", "search_playbooks", _json.dumps({"queries": ["epieos.com"]}))]),
+        NS(content="All done.", tool_calls=None),
+    ])
+    events = list(run_agent("me@example.com", GroqBackend(client=client), dispatch_fn=dispatch_fn))
+    assert events[-1]["text"] == "All done."
+    facts_per_request = [[m["content"] for m in c["messages"]
+                          if m["role"] == "user" and m["content"].startswith(FACTS_PREFIX)] for c in client.calls]
+    assert [len(f) for f in facts_per_request] == [0, 1, 1, 1]
+    assert "breaches" not in facts_per_request[1][0]  # round 1: email_scan only
+    assert "breaches: 1 total: Canva" in facts_per_request[2][0] == facts_per_request[3][0]
+    # Tool results and the assistant turns that called them are all still there.
+    last = client.calls[-1]["messages"]
+    assert [m["tool_call_id"] for m in last if m["role"] == "tool"] == ["c1", "c2", "c3"]

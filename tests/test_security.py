@@ -39,7 +39,10 @@ def test_draft_body_and_errors_reach_the_model_redacted():
     seen = _seen(backend)
     assert EMAIL.lower() not in seen and "test.user%40example.com" not in seen
     assert NAME.lower() not in seen
-    assert "<your email>" in seen and "<your name>" in seen
+    assert "<your email>" in seen  # from the email_scan error text
+    # The model gets only {"platform", "drafted"} for a draft, never its text.
+    draft_obs = backend.seen[1][0][1]
+    assert json.loads(draft_obs.splitlines()[1]) == {"platform": "canva.com", "drafted": True}
     # The user's own view still has the real draft.
     draft = next(e for e in events if e["type"] == "observation" and e["name"] == "draft_erasure_request")
     assert EMAIL in draft["result"]["data"]["body"] and NAME in draft["result"]["data"]["body"]

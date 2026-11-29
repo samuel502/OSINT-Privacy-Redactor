@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -17,6 +18,36 @@ class LLMError(RuntimeError):
 
 
 GROQ_TIMEOUT_S = 60  # a hung request fails after this, with a clear message
+# Groq's free tier refuses requests over 8000 tokens (error 413). Stay well under it.
+REQUEST_TOKEN_BUDGET = 6500
+TOO_LARGE_MSG = ("The request was too large for the free Groq tier. Try again; the app keeps requests "
+                 "smaller now.")
+_SHORTENED_TAG = "[shortened]"
+
+
+def estimate_tokens(messages, tools=None) -> int:
+    """Rough request size: characters / 4, counting the messages and the tool specs."""
+    return (len(json.dumps(messages, default=str)) + len(json.dumps(tools or [], default=str))) // 4
+
+
+def _tool_name(content: str) -> str:
+    m = re.search(r"tool=([A-Za-z0-9_]+)", content[:200])
+    return m.group(1) if m else "tool"
+
+
+def shrink_history(messages: list, tools=None, budget: int = REQUEST_TOKEN_BUDGET) -> list:
+    """Shorten the oldest tool results to one line each until the request fits the budget.
+    Only tool messages are touched, so the system prompt, the user's request and every FACTS
+    note (a user message) always stay whole. Changes the list in place and returns it."""
+    for m in messages:
+        if estimate_tokens(messages, tools) <= budget:
+            break
+        content = m.get("content") or ""
+        if m.get("role") != "tool" or content.startswith(_SHORTENED_TAG):
+            continue
+        m["content"] = (f"{_SHORTENED_TAG} Earlier {_tool_name(content)} result shortened to fit the request "
+                        "size limit. Use the FACTS note for its numbers.")
+    return messages
 
 
 def _groq_client(key: str):
@@ -75,7 +106,13 @@ class GroqBackend:
     def add_user_note(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})
 
+    def remove_user_notes(self, prefix: str) -> None:
+        """Drop earlier user notes that start with prefix (the agent's superseded FACTS notes)."""
+        self.messages = [m for m in self.messages
+                         if not (m.get("role") == "user" and str(m.get("content") or "").startswith(prefix))]
+
     def _call(self, allow_tools: bool = True):
+        shrink_history(self.messages, self.tools)
         for attempt in range(3):
             try:
                 return self.client.chat.completions.create(
@@ -91,6 +128,8 @@ class GroqBackend:
                     continue
                 if "tool_use_failed" in str(e) and attempt < 2:  # malformed tool call; retry
                     continue
+                if status == 413 or "request_too_large" in str(e) or "Request too large" in str(e):
+                    raise LLMError(TOO_LARGE_MSG) from e
                 if "Timeout" in type(e).__name__:  # groq.APITimeoutError
                     raise LLMError(f"The Groq request got no answer within {GROQ_TIMEOUT_S} seconds and was "
                                    "stopped. Check the connection and run the audit again.") from e
@@ -150,6 +189,9 @@ class ScriptedBackend:
 
     def add_user_note(self, text: str) -> None:
         self.notes = getattr(self, "notes", []) + [text]
+
+    def remove_user_notes(self, prefix: str) -> None:
+        self.notes = [n for n in getattr(self, "notes", []) if not n.startswith(prefix)]
 
     def generate(self, allow_tools: bool = True) -> ModelTurn:
         self.last_allow_tools = allow_tools

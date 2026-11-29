@@ -66,6 +66,9 @@ def model_view(name: str, obs: dict) -> dict:
     """Only what the model needs. Avatar links are dropped everywhere; a username hit's profile
     details are dropped too, since that page may belong to a stranger who wrote anything in it."""
     data = obs.get("data")
+    if name == "draft_erasure_request" and obs.get("status") == "ok" and isinstance(data, dict):
+        # Security contract: the model learns only that a draft exists. The user still gets the full text.
+        return {"platform": data.get("platform", ""), "drafted": True}
     if name == "search_playbooks" and isinstance(data, dict):
         return {**obs, "data": _without_verified(data)}
     if not isinstance(data, dict) or not isinstance(data.get("hits"), list):
@@ -183,6 +186,9 @@ def breached_confirmed(merged: dict) -> list:
     return out
 
 
+FACTS_PREFIX = "FACTS from the tools so far"
+
+
 def facts_note(cache: dict) -> str:
     """Numbers computed in code from the tool results so far. Given to the model so it does not misquote."""
     from .merge import merge_findings
@@ -214,7 +220,7 @@ def facts_note(cache: dict) -> str:
                      ", ".join(f"{name} ({dom})" if dom else name for name, dom in shown))
     if s["checks_failed"]:
         parts.append("checks that did NOT run: " + ", ".join(s["checks_failed"]))
-    return ("FACTS from the tools so far (computed in code, quote exactly): " + "; ".join(parts) + ".") if parts else ""
+    return (FACTS_PREFIX + " (computed in code, quote exactly): " + "; ".join(parts) + ".") if parts else ""
 
 
 def run_agent(email: str, backend, max_steps: int = 14,
@@ -273,6 +279,8 @@ def run_agent(email: str, backend, max_steps: int = 14,
                                       for c, o in results])
             facts = facts_note(cache)
             if facts:
+                # Each note covers every tool result so far, so older ones only cost tokens: send the latest.
+                backend.remove_user_notes(FACTS_PREFIX)
                 backend.add_user_note(facts)
         yield {"type": "final", "step": max_steps, "truncated": True,
                "text": f"Stopped after {max_steps} steps without a final answer. Raise max_steps or retry."}
