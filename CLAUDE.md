@@ -8,7 +8,7 @@ Project: show what is findable about your own email or username (accounts, breac
 ## Layout
 - `src/privacy_agent/tools/` tools, each returns `schema.result(...)`: `userscan.py` (email_scan, username_scan), `breaches.py`, `playbooks.py`, `erasure.py`, `footprint.py` (holehe fallback)
 - `src/privacy_agent/agent.py` loop (generator of events); `llm.py` backends; `schema.py` shared helpers
-- `app.py` Gradio, Colab only (`launch(groq_key)` from the notebook; key from Colab Secrets, never saved); `notebooks/colab_quickstart.ipynb` is the only way to run it
+- `app.py` Gradio, Colab only (`launch(groq_key)` from the notebook; key from Colab Secrets, never saved); `notebooks/Project.ipynb` is the only way to run it
 - `tests/` run with `python -m pytest` (no network, no API key); `tests/fixtures/` holds SYNTHETIC sample data only
 
 ## Rules (do not break)

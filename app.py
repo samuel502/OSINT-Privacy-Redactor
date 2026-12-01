@@ -1,4 +1,4 @@
-"""Gradio UI, Colab only. Launched from notebooks/colab_quickstart.ipynb via launch().
+"""Gradio UI, Colab only. Launched from notebooks/Project.ipynb via launch().
 
 The Groq key comes from Colab Secrets and is passed in as an argument. It is held in this
 process's memory only: never written to a file and never put in os.environ (so the lookup
@@ -131,7 +131,7 @@ def launch(groq_key: str | None = None, height: int = 900) -> None:
     """
     global _running
     if not in_colab():
-        raise RuntimeError("This tool runs only in Google Colab. Open notebooks/colab_quickstart.ipynb there.")
+        raise RuntimeError("This tool runs only in Google Colab. Open notebooks/Project.ipynb there.")
     if _running is not None:  # re-running the cell: stop the old server (and its copy of the key)
         _running.close()
         _running = None

@@ -274,7 +274,7 @@ def test_previous_report_folder_is_deleted():
 
 def test_colab_notebook_reads_key_from_secrets_and_never_stores_it():
     from pathlib import Path
-    nb = json.loads((Path(__file__).resolve().parents[1] / "notebooks" / "colab_quickstart.ipynb")
+    nb = json.loads((Path(__file__).resolve().parents[1] / "notebooks" / "Project.ipynb")
                     .read_text(encoding="utf-8"))
     code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
     assert "userdata.get('GROQ_API_KEY')" in code and "launch(groq_key)" in code

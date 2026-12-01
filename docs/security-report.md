@@ -5,7 +5,7 @@
 Required by `docs/security-framework.md` section 5. It records what was tested, with which tools, what was found, what was fixed and what risk remains.
 
 **Review date:** 2026-11-05
-**Scope:** `src/privacy_agent/`, `app.py`, `cli.py`, `notebooks/colab_quickstart.ipynb`
+**Scope:** `src/privacy_agent/`, `app.py`, `cli.py`, `notebooks/Project.ipynb`
 **Method:** manual code review against `CLAUDE.md` rules 1-9 and the framework's risk table (section 1), then fixes in small steps. The full test suite ran after each step.
 
 ## 1. What was tested, and with which tools

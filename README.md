@@ -41,7 +41,7 @@ Every tool returns one shape (`status: ok | unavailable | error`). `unavailable`
 - **Human in the loop.** Erasure requests are drafts. The tool never reads your mailbox, and you click any confirmation links yourself. It does not solve CAPTCHAs.
 
 ## Run it (Google Colab only)
-1. Open [`notebooks/colab_quickstart.ipynb`](notebooks/colab_quickstart.ipynb) in Google Colab.
+1. Open [`notebooks/Project.ipynb`](notebooks/Project.ipynb) in Google Colab.
 2. Get a free Groq key at console.groq.com/keys. In Colab, open **Secrets** (key icon, left sidebar), add a secret named `GROQ_API_KEY` with your key, and turn on notebook access.
 3. Run the cells in order. The page opens inside the notebook. Re-running the launch cell restarts it.
 
